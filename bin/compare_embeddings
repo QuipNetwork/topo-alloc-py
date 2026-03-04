@@ -1,0 +1,490 @@
+#!/usr/bin/env python
+"""
+compare_embeddings — compare topoalloc vs minorminer on random source graphs.
+
+\b
+Examples
+--------
+# Chimera(3), 30 trials of Barabasi-Albert graphs with 8 nodes
+./bin/compare_embeddings --topology chimera --topology-size 3 --nodes 8 --trials 30
+
+# Pegasus(2), complete source graph, custom beta / tries
+./bin/compare_embeddings --topology pegasus --topology-size 2 \\
+    --source-type complete --nodes 6 --beta 5.0 --tries 40
+
+# Load hardware graph from a file
+./bin/compare_embeddings --topology-file my_chip.graphml --nodes 8 --trials 20
+
+# Only run minorminer, save histogram
+./bin/compare_embeddings --algorithm minorminer --nodes 6 --histogram chains.png
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import random
+import statistics
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import click
+import dwave_networkx as dnx
+import matplotlib
+import matplotlib.pyplot as plt
+import minorminer
+import networkx as nx
+
+matplotlib.use("Agg" if "DISPLAY" not in os.environ else "TkAgg")
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from topoalloc import embed
+
+
+# ---------------------------------------------------------------------------
+# Data classes
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TrialResult:
+    success: bool
+    elapsed_s: float
+    chain_sizes: list[int] = field(default_factory=list)
+
+
+@dataclass
+class Summary:
+    algorithm: str
+    topology: str
+    source_desc: str
+    trials: int
+    successes: int
+    elapsed_s: list[float] = field(default_factory=list)
+    all_chain_sizes: list[int] = field(default_factory=list)
+    chains_per_trial: list[list[int]] = field(default_factory=list)
+
+    @property
+    def success_rate(self) -> float:
+        return self.successes / self.trials if self.trials else 0.0
+
+    @property
+    def chain_min(self) -> int:
+        return min(self.all_chain_sizes) if self.all_chain_sizes else 0
+
+    @property
+    def chain_max(self) -> int:
+        return max(self.all_chain_sizes) if self.all_chain_sizes else 0
+
+    @property
+    def chain_mean(self) -> float:
+        return statistics.mean(self.all_chain_sizes) if self.all_chain_sizes else float("nan")
+
+    @property
+    def chain_median(self) -> float:
+        return statistics.median(self.all_chain_sizes) if self.all_chain_sizes else float("nan")
+
+    @property
+    def chain_stdev(self) -> float:
+        return (
+            statistics.stdev(self.all_chain_sizes)
+            if len(self.all_chain_sizes) >= 2
+            else float("nan")
+        )
+
+    @property
+    def trial_totals(self) -> list[int]:
+        return [sum(c) for c in self.chains_per_trial]
+
+
+# ---------------------------------------------------------------------------
+# Hardware topology
+# ---------------------------------------------------------------------------
+
+_TOPOLOGY_READERS: dict[str, Callable[[str], nx.Graph]] = {
+    ".graphml": nx.read_graphml,
+    ".gml":     nx.read_gml,
+    ".edgelist": nx.read_edgelist,
+    ".gexf":    nx.read_gexf,
+    ".json":    lambda p: nx.node_link_graph(json.loads(Path(p).read_text())),
+}
+
+
+def load_topology_file(path: str) -> nx.Graph:
+    p = Path(path)
+    reader = _TOPOLOGY_READERS.get(p.suffix.lower())
+    if reader is None:
+        raise click.BadParameter(
+            f"Unsupported format {p.suffix!r}. Supported: {list(_TOPOLOGY_READERS)}",
+            param_hint="--topology-file",
+        )
+    G = reader(str(p))
+    return nx.Graph(G)  # normalise to undirected simple graph
+
+
+# ---------------------------------------------------------------------------
+# Source graph factories
+# ---------------------------------------------------------------------------
+
+def make_source_graph(
+    source_type: str,
+    nodes: int,
+    ba_m: int,
+    er_p: float,
+    seed: int,
+) -> tuple[nx.Graph, str]:
+    rng = random.Random(seed)
+
+    if source_type == "barabasi-albert":
+        m = max(1, min(ba_m, nodes - 1))
+        G = nx.barabasi_albert_graph(nodes, m, seed=rng.randint(0, 2**31))
+        return G, f"barabasi-albert(n={nodes}, m={m})"
+
+    if source_type == "erdos-renyi":
+        for _ in range(1000):
+            G = nx.erdos_renyi_graph(nodes, er_p, seed=rng.randint(0, 2**31))
+            if nx.is_connected(G):
+                return G, f"erdos-renyi(n={nodes}, p={er_p:.2f})"
+        raise click.UsageError(
+            f"Could not generate a connected Erdős-Rényi graph with n={nodes}, p={er_p}. "
+            "Try increasing --er-p."
+        )
+
+    if source_type == "complete":
+        return nx.complete_graph(nodes), f"complete(n={nodes})"
+
+    if source_type == "cycle":
+        return nx.cycle_graph(nodes), f"cycle(n={nodes})"
+
+    if source_type == "grid":
+        side = max(2, math.isqrt(nodes))
+        return nx.grid_2d_graph(side, side), f"grid({side}×{side})"
+
+    raise click.BadParameter(source_type, param_hint="--source-type")
+
+
+# ---------------------------------------------------------------------------
+# Per-trial runners
+# ---------------------------------------------------------------------------
+
+def run_ours(
+    H: nx.Graph,
+    G: nx.Graph,
+    tries: int,
+    seed: int,
+) -> TrialResult:
+    t0 = time.perf_counter()
+    result = embed(H, G, rng=random.Random(seed), tries=tries)
+    elapsed = time.perf_counter() - t0
+    if result is None:
+        return TrialResult(success=False, elapsed_s=elapsed)
+    return TrialResult(
+        success=True,
+        elapsed_s=elapsed,
+        chain_sizes=[len(c) for c in result.values()],
+    )
+
+
+def run_minorminer(
+    H: nx.Graph,
+    G: nx.Graph,
+    tries: int,
+    seed: int,
+) -> TrialResult:
+    t0 = time.perf_counter()
+    result = minorminer.find_embedding(H, G, random_seed=seed, tries=tries)
+    elapsed = time.perf_counter() - t0
+    if not result:
+        return TrialResult(success=False, elapsed_s=elapsed)
+    return TrialResult(
+        success=True,
+        elapsed_s=elapsed,
+        chain_sizes=[len(c) for c in result.values()],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Pretty-print summary
+# ---------------------------------------------------------------------------
+
+_W = 52  # box inner width
+
+
+def _row(label: str, value: str) -> str:
+    content = f"  {label:<24} {value}"
+    return f"│{content:<{_W}}│"
+
+
+def print_summary(s: Summary) -> None:
+    bar = "─" * _W
+    click.echo(f"\n┌{bar}┐")
+    click.echo(f"│  {click.style(s.algorithm, bold=True):<{_W + 9}}│")
+    click.echo(f"├{bar}┤")
+    click.echo(_row("Topology:", s.topology))
+    click.echo(_row("Source graph:", s.source_desc))
+    click.echo(_row("Trials:", str(s.trials)))
+
+    rate_str = f"{s.successes}/{s.trials}  ({s.success_rate:.1%})"
+    colour = "green" if s.success_rate >= 0.9 else "yellow" if s.success_rate >= 0.5 else "red"
+    click.echo(_row("Successes:", click.style(rate_str, fg=colour)))
+
+    if s.elapsed_s:
+        mean_ms = statistics.mean(s.elapsed_s) * 1000
+        click.echo(_row("Mean time/trial:", f"{mean_ms:.1f} ms"))
+
+    if s.all_chain_sizes:
+        click.echo(f"├{bar}┤")
+        click.echo(_row("Chain min:", str(s.chain_min)))
+        click.echo(_row("Chain max:", str(s.chain_max)))
+        click.echo(_row("Chain mean:", f"{s.chain_mean:.2f}"))
+        click.echo(_row("Chain median:", f"{s.chain_median:.1f}"))
+        click.echo(_row("Chain stdev:", f"{s.chain_stdev:.2f}"))
+        if s.trial_totals:
+            mean_total = statistics.mean(s.trial_totals)
+            click.echo(_row("Qubits/trial (mean):", f"{mean_total:.1f}"))
+
+    click.echo(f"└{bar}┘")
+
+
+# ---------------------------------------------------------------------------
+# Histogram
+# ---------------------------------------------------------------------------
+
+def plot_histograms(summaries: list[Summary], output: str | None, bins: int) -> None:
+    if not any(s.all_chain_sizes for s in summaries):
+        click.echo("No successful embeddings — skipping histogram.")
+        return
+
+    colors  = ["#4c72b0", "#dd8452"]
+    hatches = ["",        "///"]
+
+    fig, (ax_l, ax_r) = plt.subplots(1, 2, figsize=(13, 5))
+    topo = summaries[0].topology
+    src  = summaries[0].source_desc
+    fig.suptitle(
+        f"Chain-size distribution  ·  {topo}  ·  {src}",
+        fontsize=13, fontweight="bold",
+    )
+
+    # Left — per-node chain lengths
+    ax_l.set_title("Per-node chain length")
+    ax_l.set_xlabel("Chain length (qubits)")
+    ax_l.set_ylabel("Frequency")
+    for i, s in enumerate(summaries):
+        if not s.all_chain_sizes:
+            continue
+        ax_l.hist(
+            s.all_chain_sizes,
+            bins=bins,
+            alpha=0.65,
+            color=colors[i % 2],
+            hatch=hatches[i % 2],
+            edgecolor="white",
+            label=(
+                f"{s.algorithm}  "
+                f"n={len(s.all_chain_sizes)},  "
+                f"mean={s.chain_mean:.2f}"
+            ),
+        )
+    ax_l.legend(fontsize=9)
+    ax_l.grid(axis="y", linestyle="--", alpha=0.4)
+
+    # Right — total qubits per successful trial
+    ax_r.set_title("Total qubits per trial")
+    ax_r.set_xlabel("Qubits used")
+    ax_r.set_ylabel("Frequency")
+    for i, s in enumerate(summaries):
+        if not s.trial_totals:
+            continue
+        mean_total = statistics.mean(s.trial_totals)
+        ax_r.hist(
+            s.trial_totals,
+            bins=max(3, bins // 2),
+            alpha=0.65,
+            color=colors[i % 2],
+            hatch=hatches[i % 2],
+            edgecolor="white",
+            label=f"{s.algorithm}  mean={mean_total:.1f}",
+        )
+    ax_r.legend(fontsize=9)
+    ax_r.grid(axis="y", linestyle="--", alpha=0.4)
+
+    plt.tight_layout()
+
+    if output:
+        fig.savefig(output, dpi=150, bbox_inches="tight")
+        click.echo(f"\nHistogram saved → {output}")
+    else:
+        plt.show()
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+@click.command(help=__doc__)
+# ── Hardware topology ────────────────────────────────────────────────────────
+@click.option(
+    "--topology",
+    type=click.Choice(["chimera", "pegasus", "zephyr"]),
+    default="chimera", show_default=True,
+    help="Built-in D-Wave topology.",
+)
+@click.option(
+    "--topology-size", "topology_size",
+    type=int, default=3, show_default=True, metavar="M",
+    help="Size parameter M passed to the topology generator.",
+)
+@click.option(
+    "--topology-file", "topology_file",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None, metavar="PATH",
+    help="Use a custom hardware graph file instead of a built-in topology "
+         "(.graphml, .gml, .edgelist, .gexf, .json).",
+)
+# ── Source graph ─────────────────────────────────────────────────────────────
+@click.option(
+    "--source-type", "source_type",
+    type=click.Choice(["barabasi-albert", "erdos-renyi", "complete", "cycle", "grid"]),
+    default="barabasi-albert", show_default=True,
+    help="Source graph family.",
+)
+@click.option(
+    "--nodes", type=int, default=8, show_default=True, metavar="N",
+    help="Number of nodes in each source graph.",
+)
+@click.option(
+    "--ba-m", "ba_m",
+    type=int, default=2, show_default=True, metavar="M",
+    help="Barabasi-Albert attachment parameter m.",
+)
+@click.option(
+    "--er-p", "er_p",
+    type=float, default=0.4, show_default=True, metavar="P",
+    help="Erdos-Renyi edge probability p.",
+)
+# ── Experiment ───────────────────────────────────────────────────────────────
+@click.option(
+    "--trials", type=int, default=30, show_default=True, metavar="T",
+    help="Number of independent trials (each uses a fresh random source graph).",
+)
+@click.option(
+    "--seed", type=int, default=0, show_default=True, metavar="S",
+    help="Base random seed; trial i uses seed+i.",
+)
+@click.option(
+    "--algorithm", "algorithms",
+    type=click.Choice(["ours", "minorminer"]),
+    multiple=True, default=["ours", "minorminer"], show_default=True,
+    help="Algorithms to run (repeat to select multiple).",
+)
+# ── topoalloc.embed parameters ───────────────────────────────────────────────
+@click.option(
+    "--tries", type=int, default=30, show_default=True,
+    help="Maximum refinement iterations (applies to both algorithms).",
+)
+# ── Output ───────────────────────────────────────────────────────────────────
+@click.option(
+    "--histogram", "histogram_path",
+    default=None, metavar="PATH",
+    help="Save histogram PNG to PATH instead of opening a window. "
+         "Omit to show interactively; pass 'none' to skip entirely.",
+)
+@click.option(
+    "--bins", type=int, default=15, show_default=True,
+    help="Number of histogram bins.",
+)
+@click.option("--verbose", is_flag=True, help="Print per-trial results.")
+def main(
+    topology: str,
+    topology_size: int,
+    topology_file: str | None,
+    source_type: str,
+    nodes: int,
+    ba_m: int,
+    er_p: float,
+    trials: int,
+    seed: int,
+    algorithms: tuple[str, ...],
+    tries: int,
+    histogram_path: str | None,
+    bins: int,
+    verbose: bool,
+) -> None:
+    # Build hardware graph
+    if topology_file:
+        G = load_topology_file(topology_file)
+        topo_desc = f"file:{Path(topology_file).name}"
+    else:
+        builders = {
+            "chimera": dnx.chimera_graph,
+            "pegasus": dnx.pegasus_graph,
+            "zephyr":  dnx.zephyr_graph,
+        }
+        G = builders[topology](topology_size)
+        topo_desc = f"{topology}({topology_size})"
+
+    # Sample source graph for description display
+    _, source_desc = make_source_graph(source_type, nodes, ba_m, er_p, seed=seed)
+
+    click.echo(f"Hardware : {click.style(topo_desc, bold=True)}"
+               f"  ({G.number_of_nodes()} nodes, {G.number_of_edges()} edges)")
+    click.echo(f"Source   : {click.style(source_desc, bold=True)}"
+               f"  (fresh graph per trial)")
+    click.echo(f"Trials   : {trials}   Seed: {seed}")
+    click.echo(f"embed()  : tries={tries}")
+
+    summaries: list[Summary] = []
+
+    for alg in algorithms:
+        label = "topoalloc.embed" if alg == "ours" else "minorminer"
+        click.echo(f"\nRunning {click.style(label, fg='cyan')} …")
+
+        s = Summary(
+            algorithm=label,
+            topology=topo_desc,
+            source_desc=source_desc,
+            trials=trials,
+            successes=0,
+        )
+
+        for i in range(trials):
+            trial_seed = seed + i
+            H, _ = make_source_graph(source_type, nodes, ba_m, er_p, seed=trial_seed)
+
+            if alg == "ours":
+                result = run_ours(H, G, tries=tries, seed=trial_seed)
+            else:
+                result = run_minorminer(H, G, tries=tries, seed=trial_seed)
+
+            s.elapsed_s.append(result.elapsed_s)
+            if result.success:
+                s.successes += 1
+                s.all_chain_sizes.extend(result.chain_sizes)
+                s.chains_per_trial.append(result.chain_sizes)
+
+            if verbose:
+                status = click.style("OK  ", fg="green") if result.success else click.style("FAIL", fg="red")
+                detail = (
+                    f"chains={result.chain_sizes}"
+                    if result.success
+                    else "no embedding"
+                )
+                click.echo(f"  trial {i+1:3d}  [{status}]  {result.elapsed_s*1000:7.1f} ms  {detail}")
+
+        mean_ms = statistics.mean(s.elapsed_s) * 1000
+        click.echo(f"  {s.successes}/{trials} succeeded  ·  mean {mean_ms:.1f} ms/trial")
+        summaries.append(s)
+
+    for s in summaries:
+        print_summary(s)
+
+    if histogram_path != "none":
+        plot_histograms(summaries, output=histogram_path, bins=bins)
+
+
+if __name__ == "__main__":
+    main()

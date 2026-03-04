@@ -62,11 +62,10 @@ def try_embed(
     G: nx.Graph,
     *,
     seed: int = 42,
-    beta: float = 4.0,
     tries: int = 50,
 ) -> Embedding | None:
     """Run embed with a fixed RNG seed for reproducibility."""
-    return embed(H, G, rng=random.Random(seed), beta=beta, tries=tries)
+    return embed(H, G, rng=random.Random(seed), tries=tries)
 
 
 def assert_embeds(H: nx.Graph, G: nx.Graph, **kwargs: Any) -> Embedding:

@@ -16,9 +16,9 @@ def embed[VH, VG](
     G: nx.Graph[VG],
     *,
     rng: random.Random = random.Random(),
-    beta: float = 1.1,
-    tries: int = 30,
+    tries: int = 10,
 ) -> Embedding[VH, VG] | None:
+    beta = nx.diameter(G)
     logger.info(
         "embed: |H|=%d nodes %d edges, |G|=%d nodes %d edges, beta=%.3f, tries=%d",
         H.number_of_nodes(),
@@ -29,8 +29,7 @@ def embed[VH, VG](
         tries,
     )
 
-    xs: list[VH] = list(H.nodes())
-    rng.shuffle(xs)
+    xs: list[VH] = sorted(list(H.nodes()), key=lambda v: H.degree(v))
     phi: dict[VH, list[VG]] = {x: [] for x in xs}
     logger.debug("embed: processing order %s", xs)
 
@@ -69,7 +68,9 @@ def embed[VH, VG](
         return improved
 
     for t in range(tries):
-        logger.debug("embed: --- try %d/%d ---", t + 1, tries)
+        if t > 0:
+            rng.shuffle(xs)
+        logger.debug("embed: --- try %d/%d --- order %s", t + 1, tries, xs)
         for i in xs:
             overlaps: dict[VG, int] = {
                 g: sum(1 for j, ys in phi.items() if i != j and g in ys)
