@@ -1,0 +1,7 @@
+[project]
+name = "quip-topo-alloc"
+version = "0.1.0"
+description = "A graph allocator that finds minors of adibatic quantum chip topologies"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []
