@@ -302,7 +302,7 @@ def print_summary_table(results: list[CaseResult], total_runs: int) -> None:
     click.echo(_c("=" * 80, dim=True))
 
     col_w = max(len(r.case.label) for r in results) + 2
-    w_mean, w_ratio, w_fails, w_status = 10, 9, 10, 6
+    w_mean, w_ratio, w_fails, _w_status = 10, 9, 10, 6
 
     header = (
         f"{'Case':<{col_w}}"
