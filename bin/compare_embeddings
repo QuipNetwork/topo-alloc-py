@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Compare chain quality of topoalloc vs minorminer on D-Wave topologies.
+"""Benchmark topoalloc embedding quality against minorminer.
 
 Usage examples::
 
-    uv run bin/compare_embeddings
+    uv run bin/compare_embeddings --known
     uv run bin/compare_embeddings --topology pegasus --size 2 --graph k6
-    uv run bin/compare_embeddings --runs 20 --tries 30 --histogram
+    uv run bin/compare_embeddings --topology chimera --size 3 --random-count 5
+    uv run bin/compare_embeddings --topology chimera --size 3 --random-ba-count 5 --random-ba-m 2
+    uv run bin/compare_embeddings --runs 20 --tries 30 --verbosity 2 --histogram
 """
 
 import statistics
 import sys
+from dataclasses import dataclass, field
 from typing import Any
 
 import click
@@ -17,7 +20,59 @@ import dwave_networkx as dnx
 import minorminer
 import networkx as nx
 
-from topoalloc import embed, Embedding
+from topoalloc import Embedding, embed
+
+# ---------------------------------------------------------------------------
+# Styling helpers
+# ---------------------------------------------------------------------------
+
+
+def _c(text: str, **kwargs: Any) -> str:
+    return click.style(str(text), **kwargs)
+
+
+def ok(text: str = "OK") -> str:
+    return _c(f"[{text}]", fg="green", bold=True)
+
+
+def fail(text: str = "FAIL") -> str:
+    return _c(f"[{text}]", fg="red", bold=True)
+
+
+def warn(text: str) -> str:
+    return _c(text, fg="yellow", bold=True)
+
+
+def dim(text: str) -> str:
+    return _c(text, dim=True)
+
+
+def bold(text: str) -> str:
+    return _c(text, bold=True)
+
+
+def color_ratio(r: float) -> str:
+    """Colorise a ratio value: green if better/equal, yellow if slightly worse, red if >1.2."""
+    s = f"{r:.3f}"
+    if r <= 1.0:
+        return _c(s, fg="green")
+    if r <= 1.1:
+        return _c(s, fg="yellow")
+    if r <= 1.2:
+        return _c(s, fg="bright_yellow", bold=True)
+    return _c(f"{s} (!)", fg="red", bold=True)
+
+
+def color_status(status: str) -> str:
+    if status == "OK":
+        return _c(status, fg="green", bold=True)
+    if status == "WARN":
+        return _c(status, fg="yellow", bold=True)
+    return _c(status, fg="red", bold=True)
+
+
+LABEL_OURS = _c("topoalloc ", fg="cyan", bold=True)
+LABEL_MM = _c("minorminer", fg="magenta", bold=True)
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +103,32 @@ def build_source(name: str) -> nx.Graph:
     raise ValueError(f"unknown source graph: {name!r}. Use k<n>, p<n>, c<n>, or <r>x<c>")
 
 
+def random_connected_er_graph(n: int, p: float, seed: int) -> nx.Graph:
+    """Generate a random connected Erdos-Renyi G(n, p) graph.
+
+    Retries with incremented seed until the result is connected.
+    If p is too low, raises RuntimeError after 100 attempts.
+    """
+    for attempt in range(100):
+        g = nx.gnp_random_graph(n, p, seed=seed + attempt)
+        if nx.is_connected(g):
+            return g
+    raise RuntimeError(
+        f"Could not generate a connected ER graph with n={n}, p={p} after 100 attempts"
+    )
+
+
+def random_ba_graph(n: int, m: int, seed: int) -> nx.Graph:
+    """Generate a random Barabasi-Albert preferential-attachment graph B(n, m).
+
+    B(n, m) is always connected for m >= 1, so no retry is needed.
+    Raises ValueError if m < 1 or m >= n.
+    """
+    if m < 1 or m >= n:
+        raise ValueError(f"BA graph requires 1 <= m < n, got n={n}, m={m}")
+    return nx.barabasi_albert_graph(n, m, seed=seed)
+
+
 # ---------------------------------------------------------------------------
 # Metrics
 # ---------------------------------------------------------------------------
@@ -69,12 +150,228 @@ def summarise(sizes: list[int]) -> dict[str, float]:
     }
 
 
-def ratio(our: float, theirs: float) -> str:
-    if theirs == 0:
-        return "N/A"
-    r = our / theirs
-    flag = " (**)" if r > 1.2 else ""
-    return f"{r:.3f}{flag}"
+def ratio_val(our: float, theirs: float) -> float | None:
+    return None if theirs == 0 else our / theirs
+
+
+# ---------------------------------------------------------------------------
+# Result data structures
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class TestCase:
+    label: str  # display label, e.g. "chimera(3) | k5"
+    topo_label: str  # e.g. "chimera(3)"
+    graph_label: str  # e.g. "k5" or "ER(n=8, p=0.40, seed=0)"
+    H: nx.Graph
+    G: nx.Graph
+
+
+@dataclass
+class RunResult:
+    seed: int
+    our_chains: list[int] | None  # None = failed
+    mm_chains: list[int] | None
+
+
+@dataclass
+class CaseResult:
+    case: TestCase
+    runs: list[RunResult] = field(default_factory=list)
+
+    @property
+    def our_sizes(self) -> list[int]:
+        return [s for r in self.runs if r.our_chains is not None for s in r.our_chains]
+
+    @property
+    def mm_sizes(self) -> list[int]:
+        return [s for r in self.runs if r.mm_chains is not None for s in r.mm_chains]
+
+    @property
+    def our_fails(self) -> int:
+        return sum(1 for r in self.runs if r.our_chains is None)
+
+    @property
+    def mm_fails(self) -> int:
+        return sum(1 for r in self.runs if r.mm_chains is None)
+
+
+# ---------------------------------------------------------------------------
+# Display helpers
+# ---------------------------------------------------------------------------
+
+
+def _fmt_chain_list(chains: list[int] | None, max_show: int = 10) -> str:
+    if chains is None:
+        return _c("none", dim=True)
+    if len(chains) <= max_show:
+        return _c(str(chains), fg="white")
+    shown = ", ".join(str(x) for x in chains[:max_show])
+    return _c(f"[{shown}, ...] (n={len(chains)})", fg="white")
+
+
+def _fmt_stats_line(label: str, sizes: list[int], fails: int, total_runs: int) -> str:
+    if not sizes:
+        return f"  {label}  {fail('ALL FAILED')}  {fails}/{total_runs} runs"
+    s = summarise(sizes)
+    fails_str = (
+        _c(f"fails={fails}/{total_runs}", fg="red") if fails > 0 else dim(f"fails=0/{total_runs}")
+    )
+    v_min = _c(f"{s['min']:.0f}", fg="white")
+    v_max = _c(f"{s['max']:.0f}", fg="white")
+    v_mean = _c(f"{s['mean']:.2f}", fg="bright_white", bold=True)
+    v_stdev = _c(f"{s['stdev']:.2f}", fg="white")
+    v_total = _c(f"{s['total']:.0f}", fg="white")
+    return (
+        f"  {label}  "
+        f"{dim('min=')}{v_min}  "
+        f"{dim('max=')}{v_max}  "
+        f"{dim('mean=')}{v_mean}  "
+        f"{dim('stdev=')}{v_stdev}  "
+        f"{dim('total=')}{v_total}  "
+        f"{fails_str}"
+    )
+
+
+def print_case_header(case: TestCase) -> None:
+    G, H = case.G, case.H
+    sep = _c("===", dim=True)
+    title = _c(case.label, fg="cyan", bold=True)
+    meta = dim(
+        f"[topo |V|={len(G)} |E|={G.number_of_edges()}"
+        f" / source |V|={len(H)} |E|={H.number_of_edges()}]"
+    )
+    click.echo(f"\n{sep} {title}  {meta} {sep}")
+
+
+def print_run_log(run: RunResult) -> None:
+    """Log a single run at verbosity=2."""
+
+    def _algo_part(chains: list[int] | None) -> str:
+        if chains is None:
+            return f"{fail()}  {dim('no chains')}"
+        total = sum(chains)
+        return (
+            f"{ok()}  "
+            f"{_fmt_chain_list(chains)}  "
+            f"{dim('total=')}{_c(str(total), fg='bright_white', bold=True)}"
+        )
+
+    seed_tag = dim(f"[seed={run.seed:3d}]")
+    sep = dim("|")
+    click.echo(
+        f"  {seed_tag}  "
+        f"{LABEL_OURS} {_algo_part(run.our_chains)}  "
+        f"{sep}  "
+        f"{LABEL_MM} {_algo_part(run.mm_chains)}"
+    )
+
+
+def print_case_stats(result: CaseResult, total_runs: int) -> None:
+    click.echo(_fmt_stats_line(LABEL_OURS, result.our_sizes, result.our_fails, total_runs))
+    click.echo(_fmt_stats_line(LABEL_MM, result.mm_sizes, result.mm_fails, total_runs))
+
+    if result.our_sizes and result.mm_sizes:
+        our_s = summarise(result.our_sizes)
+        mm_s = summarise(result.mm_sizes)
+
+        parts: list[str] = []
+        for key in ("min", "max", "mean", "total"):
+            r = ratio_val(our_s[key], mm_s[key])
+            r_str = color_ratio(r) if r is not None else "N/A"
+            parts.append(f"{dim(key + '=')}{r_str}")
+
+        click.echo(f"  {dim('ratio (ours/mm):')}  {'  '.join(parts)}")
+
+    elif result.our_fails == total_runs and result.mm_fails < total_runs:
+        click.echo(f"  {warn('!')} ours failed every run while minorminer succeeded")
+
+
+def _pad(text: str, plain: str, width: int, align: str = "<") -> str:
+    """Pad `text` (which may contain ANSI escapes) to `width` based on `plain` length."""
+    padding = max(0, width - len(plain))
+    if align == ">":
+        return " " * padding + text
+    return text + " " * padding
+
+
+def print_summary_table(results: list[CaseResult], total_runs: int) -> None:
+    click.echo("\n" + _c("=" * 80, dim=True))
+    click.echo(bold("SUMMARY"))
+    click.echo(_c("=" * 80, dim=True))
+
+    col_w = max(len(r.case.label) for r in results) + 2
+    w_mean, w_ratio, w_fails, w_status = 10, 9, 10, 6
+
+    header = (
+        f"{'Case':<{col_w}}"
+        f"{'ours mean':>{w_mean}}  {'mm mean':>{w_mean}}  {'ratio':>{w_ratio}}"
+        f"  {'ours fails':>{w_fails}}  {'mm fails':>{w_fails}}  status"
+    )
+    click.echo(bold(header))
+    click.echo(dim("-" * len(header)))
+
+    for result in results:
+        our_s = summarise(result.our_sizes)
+        mm_s = summarise(result.mm_sizes)
+        our_mean_plain = f"{our_s['mean']:.2f}" if our_s else "---"
+        mm_mean_plain = f"{mm_s['mean']:.2f}" if mm_s else "---"
+
+        r = ratio_val(our_s.get("mean", 0.0), mm_s.get("mean", 1.0)) if (our_s and mm_s) else None
+        rat_plain = f"{r:.3f}" if r is not None else "N/A"
+        rat_plain = rat_plain + " (!)" if r is not None and r > 1.2 else rat_plain
+        rat_colored = color_ratio(r) if r is not None else dim("N/A")
+
+        if result.our_fails == total_runs:
+            status = "FAIL"
+        elif r is not None and r > 1.2:
+            status = "WARN"
+        else:
+            status = "OK"
+
+        our_fails_plain = f"{result.our_fails}/{total_runs}"
+        mm_fails_plain = f"{result.mm_fails}/{total_runs}"
+        our_fails_colored = (
+            _c(our_fails_plain, fg="red") if result.our_fails > 0 else dim(our_fails_plain)
+        )
+        mm_fails_colored = (
+            _c(mm_fails_plain, fg="red") if result.mm_fails > 0 else dim(mm_fails_plain)
+        )
+
+        label_colored = _c(result.case.label, fg="cyan")
+        our_mean_colored = _c(our_mean_plain, fg="bright_white", bold=True)
+        mm_mean_colored = _c(mm_mean_plain, fg="white")
+
+        click.echo(
+            _pad(label_colored, result.case.label, col_w)
+            + _pad(our_mean_colored, our_mean_plain, w_mean, ">")
+            + "  "
+            + _pad(mm_mean_colored, mm_mean_plain, w_mean, ">")
+            + "  "
+            + _pad(rat_colored, rat_plain, w_ratio, ">")
+            + "  "
+            + _pad(our_fails_colored, our_fails_plain, w_fails, ">")
+            + "  "
+            + _pad(mm_fails_colored, mm_fails_plain, w_fails, ">")
+            + "  "
+            + color_status(status)
+        )
+
+
+# ---------------------------------------------------------------------------
+# Preset known test cases
+# ---------------------------------------------------------------------------
+
+
+KNOWN_CASES: list[tuple[str, int, str]] = [
+    ("chimera", 3, "k5"),
+    ("chimera", 3, "k6"),
+    ("pegasus", 2, "k5"),
+    ("pegasus", 2, "k6"),
+    ("zephyr", 3, "k5"),
+    ("zephyr", 3, "k6"),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -85,107 +382,285 @@ def ratio(our: float, theirs: float) -> str:
 @click.command()
 @click.option(
     "--topology",
-    "topo_name",
-    default="chimera",
-    show_default=True,
+    "topologies",
+    multiple=True,
     type=click.Choice(["chimera", "pegasus", "zephyr"]),
-    help="Hardware topology.",
+    help="Hardware topology (repeatable).",
 )
-@click.option("--size", default=3, show_default=True, help="Topology size parameter.")
+@click.option(
+    "--size", default=3, show_default=True, help="Topology size (applies to all --topology)."
+)
 @click.option(
     "--graph",
-    "graph_name",
-    default="k5",
-    show_default=True,
-    help="Source graph: k<n>, p<n>, c<n>, <r>x<c>.",
+    "graphs",
+    multiple=True,
+    help="Source graph (repeatable): k<n>, p<n>, c<n>, <r>x<c>.",
 )
-@click.option("--runs", default=10, show_default=True, help="Number of independent runs.")
+@click.option(
+    "--known", is_flag=True, help="Add preset known cases (K5/K6 on chimera/pegasus/zephyr)."
+)
+@click.option(
+    "--random-count", default=0, show_default=True,
+    help="Number of random Erdos-Renyi G(n, p) graphs to embed.",
+)
+@click.option(
+    "--random-nodes", default=8, show_default=True, help="Node count for random graphs (ER and BA)."
+)
+@click.option(
+    "--random-edge-prob",
+    default=0.4,
+    show_default=True,
+    help="Edge probability for Erdős-Rényi G(n, p) graphs.",
+)
+@click.option(
+    "--random-ba-count", default=0, show_default=True,
+    help="Number of random Barabasi-Albert B(n, m) graphs to embed.",
+)
+@click.option(
+    "--random-ba-m", default=2, show_default=True,
+    help="Edges attached per new node in Barabasi-Albert graphs.",
+)
+@click.option(
+    "--random-topology",
+    "random_topologies",
+    multiple=True,
+    type=click.Choice(["chimera", "pegasus", "zephyr"]),
+    help="Topology for random graph cases (repeatable; defaults to --topology or chimera).",
+)
+@click.option(
+    "--random-topology-size", default=None, type=int, help="Topology size for random graph cases."
+)
+@click.option("--runs", default=10, show_default=True, help="Independent runs per case.")
 @click.option("--tries", default=10, show_default=True, help="Embedding attempts per run.")
-@click.option("--seed", default=0, show_default=True, help="Base random seed.")
-@click.option("--histogram", is_flag=True, help="Print ASCII chain-size histogram.")
+@click.option(
+    "--seed",
+    default=0,
+    show_default=True,
+    help="Base RNG seed for embeddings and graph generation.",
+)
+@click.option(
+    "--verbosity",
+    default=1,
+    show_default=True,
+    type=click.IntRange(0, 2),
+    help="0=summary table only, 1=per-case stats, 2=per-run attempt log.",
+)
+@click.option("--histogram", is_flag=True, help="Show chain-size histogram at end.")
 def cli(
-    topo_name: str,
+    topologies: tuple[str, ...],
     size: int,
-    graph_name: str,
+    graphs: tuple[str, ...],
+    known: bool,
+    random_count: int,
+    random_nodes: int,
+    random_edge_prob: float,
+    random_ba_count: int,
+    random_ba_m: int,
+    random_topologies: tuple[str, ...],
+    random_topology_size: int | None,
     runs: int,
     tries: int,
     seed: int,
+    verbosity: int,
     histogram: bool,
 ) -> None:
-    """Compare topoalloc vs minorminer chain quality."""
-    G = build_topology(topo_name, size)
-    H = build_source(graph_name)
+    """Compare topoalloc vs minorminer chain quality on D-Wave topologies."""
 
-    click.echo(
-        f"Topology: {topo_name}({size})  |V|={len(G)}  |E|={G.number_of_edges()}"
-    )
-    click.echo(
-        f"Source:   {graph_name}          |V|={len(H)}  |E|={H.number_of_edges()}"
-    )
-    click.echo(f"Runs: {runs}  tries/run: {tries}\n")
+    # --- Build test cases ---
 
-    our_sizes_all: list[int] = []
-    mm_sizes_all: list[int] = []
-    our_fails = 0
-    mm_fails = 0
+    cases: list[TestCase] = []
 
-    for run in range(runs):
-        s = seed + run
+    if topologies and graphs:
+        for topo_name in topologies:
+            G = build_topology(topo_name, size)
+            topo_label = f"{topo_name}({size})"
+            for graph_name in graphs:
+                H = build_source(graph_name)
+                cases.append(
+                    TestCase(
+                        label=f"{topo_label} | {graph_name}",
+                        topo_label=topo_label,
+                        graph_label=graph_name,
+                        H=H,
+                        G=G,
+                    )
+                )
+    elif topologies and not graphs and not random_count:
+        click.echo(warn("--topology specified without --graph; no explicit cases added."), err=True)
+    elif graphs and not topologies:
+        G = build_topology("chimera", size)
+        topo_label = f"chimera({size})"
+        for graph_name in graphs:
+            H = build_source(graph_name)
+            cases.append(
+                TestCase(
+                    label=f"{topo_label} | {graph_name}",
+                    topo_label=topo_label,
+                    graph_label=graph_name,
+                    H=H,
+                    G=G,
+                )
+            )
 
-        our_emb: Embedding | None = embed(H, G, tries=tries, random_seed=s)
-        if our_emb is None:
-            our_fails += 1
-        else:
-            our_sizes_all.extend(chain_sizes(our_emb))
+    if known:
+        built_topos: dict[tuple[str, int], nx.Graph] = {}
+        for topo_name, topo_size, graph_name in KNOWN_CASES:
+            key = (topo_name, topo_size)
+            if key not in built_topos:
+                built_topos[key] = build_topology(topo_name, topo_size)
+            G = built_topos[key]
+            H = build_source(graph_name)
+            topo_label = f"{topo_name}({topo_size})"
+            label = f"{topo_label} | {graph_name}"
+            if not any(c.label == label for c in cases):
+                cases.append(
+                    TestCase(
+                        label=label,
+                        topo_label=topo_label,
+                        graph_label=graph_name,
+                        H=H,
+                        G=G,
+                    )
+                )
 
-        mm_raw = minorminer.find_embedding(H, G, random_seed=s)
-        if not mm_raw:
-            mm_fails += 1
-        else:
-            mm_sizes_all.extend(chain_sizes(mm_raw))
+    if random_count > 0 or random_ba_count > 0:
+        rand_topos = list(random_topologies) or list(topologies) or ["chimera"]
+        rand_size = random_topology_size if random_topology_size is not None else size
+        built_rand_topos: dict[tuple[str, int], nx.Graph] = {}
+        for topo_name in rand_topos:
+            key = (topo_name, rand_size)
+            if key not in built_rand_topos:
+                built_rand_topos[key] = build_topology(topo_name, rand_size)
 
-    def fmt_stats(label: str, sizes: list[int], fails: int) -> None:
-        if not sizes:
-            click.echo(f"{label}: all {fails} runs failed")
-            return
-        s = summarise(sizes)
+    if random_count > 0:
+        for i in range(random_count):
+            graph_seed = seed + i * 1000
+            try:
+                H = random_connected_er_graph(random_nodes, random_edge_prob, seed=graph_seed)
+            except RuntimeError as e:
+                click.echo(warn(f"Skipping ER graph {i}: {e}"), err=True)
+                continue
+            graph_label = f"ER(n={random_nodes}, p={random_edge_prob:.2f}, seed={graph_seed})"
+            for topo_name in rand_topos:
+                G = built_rand_topos[(topo_name, rand_size)]
+                topo_label = f"{topo_name}({rand_size})"
+                cases.append(
+                    TestCase(
+                        label=f"{topo_label} | {graph_label}",
+                        topo_label=topo_label,
+                        graph_label=graph_label,
+                        H=H,
+                        G=G,
+                    )
+                )
+
+    if random_ba_count > 0:
+        for i in range(random_ba_count):
+            graph_seed = seed + 1_000_000 + i * 1000
+            try:
+                H = random_ba_graph(random_nodes, random_ba_m, seed=graph_seed)
+            except ValueError as e:
+                click.echo(warn(f"Skipping BA graph {i}: {e}"), err=True)
+                continue
+            graph_label = f"BA(n={random_nodes}, m={random_ba_m}, seed={graph_seed})"
+            for topo_name in rand_topos:
+                G = built_rand_topos[(topo_name, rand_size)]
+                topo_label = f"{topo_name}({rand_size})"
+                cases.append(
+                    TestCase(
+                        label=f"{topo_label} | {graph_label}",
+                        topo_label=topo_label,
+                        graph_label=graph_label,
+                        H=H,
+                        G=G,
+                    )
+                )
+
+    if not cases:
         click.echo(
-            f"{label}: min={s['min']:.0f}  max={s['max']:.0f}"
-            f"  mean={s['mean']:.2f}  stdev={s['stdev']:.2f}"
-            f"  total={s['total']:.0f}  (fails={fails}/{runs})"
+            "No test cases to run. Use --graph, --known, --random-count, or --random-ba-count.\n"
+            "Examples:\n"
+            "  compare_embeddings --known\n"
+            "  compare_embeddings --topology chimera --graph k5\n"
+            "  compare_embeddings --topology chimera --size 3 --random-count 3\n"
+            "  compare_embeddings --topology chimera --size 3 --random-ba-count 3 --random-ba-m 2"
         )
+        sys.exit(1)
 
-    fmt_stats("topoalloc ", our_sizes_all, our_fails)
-    fmt_stats("minorminer", mm_sizes_all, mm_fails)
+    click.echo(
+        dim(f"settings: runs={runs}  tries/run={tries}  base_seed={seed}  verbosity={verbosity}")
+        + f"  {_c(str(len(cases)), bold=True)} case(s)"
+    )
 
-    if our_sizes_all and mm_sizes_all:
-        our_s = summarise(our_sizes_all)
-        mm_s = summarise(mm_sizes_all)
-        click.echo("\nRatio (topoalloc / minorminer) -- (**) means >1.2x worse:")
-        for key in ("min", "max", "mean", "total"):
-            click.echo(f"  {key:5s}: {ratio(our_s[key], mm_s[key])}")
+    # --- Run cases ---
 
-    if histogram and (our_sizes_all or mm_sizes_all):
-        _print_histogram(our_sizes_all, mm_sizes_all)
+    all_results: list[CaseResult] = []
+    all_our_sizes: list[int] = []
+    all_mm_sizes: list[int] = []
+
+    for case in cases:
+        if verbosity >= 1:
+            print_case_header(case)
+
+        result = CaseResult(case=case)
+
+        for run_i in range(runs):
+            s = seed + run_i
+
+            our_emb: Embedding | None = embed(case.H, case.G, tries=tries, random_seed=s)
+            our_chains: list[int] | None = chain_sizes(our_emb) if our_emb is not None else None
+
+            mm_raw: dict[Any, Any] = minorminer.find_embedding(case.H, case.G, random_seed=s)
+            mm_chains: list[int] | None = chain_sizes(mm_raw) if mm_raw else None
+
+            run_result = RunResult(seed=s, our_chains=our_chains, mm_chains=mm_chains)
+            result.runs.append(run_result)
+
+            if verbosity >= 2:
+                print_run_log(run_result)
+
+        if verbosity >= 1:
+            print_case_stats(result, runs)
+
+        all_results.append(result)
+        all_our_sizes.extend(result.our_sizes)
+        all_mm_sizes.extend(result.mm_sizes)
+
+    # --- Summary table ---
+
+    if len(all_results) > 1 or verbosity == 0:
+        print_summary_table(all_results, runs)
+
+    # --- Overall aggregate ---
+
+    if len(all_results) > 1 and all_our_sizes and all_mm_sizes:
+        our_s = summarise(all_our_sizes)
+        mm_s = summarise(all_mm_sizes)
+        r = ratio_val(our_s["mean"], mm_s["mean"])
+        r_str = color_ratio(r) if r is not None else "N/A"
+        detail = dim(f"(ours={our_s['mean']:.2f}, mm={mm_s['mean']:.2f})")
+        click.echo(f"\n{bold('Overall ratio (mean):')} {r_str}  {detail}")
+
+    # --- Histogram ---
+
+    if histogram and (all_our_sizes or all_mm_sizes):
+        _print_histogram(all_our_sizes, all_mm_sizes)
 
 
 def _print_histogram(our: list[int], mm: list[int]) -> None:
     try:
         import matplotlib.pyplot as plt  # type: ignore[import-untyped]
     except ImportError:
-        click.echo("matplotlib not available -- skipping histogram")
+        click.echo(warn("matplotlib not available -- skipping histogram"))
         return
 
     fig, ax = plt.subplots(figsize=(8, 4))
-    bins = range(
-        min(our + mm, default=1),
-        max(our + mm, default=2) + 2,
-    )
+    bins = range(min(our + mm, default=1), max(our + mm, default=2) + 2)
     ax.hist(our, bins=bins, alpha=0.6, label="topoalloc", color="steelblue")
     ax.hist(mm, bins=bins, alpha=0.6, label="minorminer", color="darkorange")
     ax.set_xlabel("Chain size")
     ax.set_ylabel("Count")
-    ax.set_title("Chain size distribution")
+    ax.set_title("Chain size distribution (all cases combined)")
     ax.legend()
     plt.tight_layout()
     plt.show()

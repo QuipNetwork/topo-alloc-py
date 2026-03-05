@@ -46,9 +46,38 @@ embedding = embed(H, G, tries=20, random_seed=42)
 
 ### Compare chain quality against minorminer
 
+Run preset known cases across all three topologies:
+
 ```bash
-uv run bin/compare_embeddings --topology chimera --size 3 --graph k5 --runs 20
-uv run bin/compare_embeddings --topology pegasus --size 2 --graph k6 --histogram
+uv run bin/compare_embeddings --known
+```
+
+Run a specific topology and source graph:
+
+```bash
+uv run bin/compare_embeddings --topology chimera --size 3 --graph k5 --graph k6
+uv run bin/compare_embeddings --topology pegasus --size 2 --graph k6 --runs 20
+```
+
+Test against random graphs -- Erdos-Renyi G(n, p) or Barabasi-Albert B(n, m):
+
+```bash
+uv run bin/compare_embeddings --topology chimera --size 3 --random-count 5 --random-nodes 8
+uv run bin/compare_embeddings --random-topology pegasus --random-count 10 --random-edge-prob 0.5
+uv run bin/compare_embeddings --topology chimera --size 3 --random-ba-count 5 --random-ba-m 2
+```
+
+Both `--random-count` and `--random-ba-count` can be combined in one run.
+
+Verbosity levels control output detail:
+
+- `--verbosity 0` -- summary table only
+- `--verbosity 1` -- per-case chain statistics (default)
+- `--verbosity 2` -- per-attempt log with chain lists and pass/fail status
+
+```bash
+uv run bin/compare_embeddings --known --verbosity 2
+uv run bin/compare_embeddings --known --verbosity 0 --histogram
 ```
 
 ### Visualise an embedding

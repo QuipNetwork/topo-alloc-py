@@ -116,6 +116,50 @@ Only the interior slice `path[1:-1]` should be added to the new chain:
 - `path[0]` belongs to a neighbour's existing chain -- not ours.
 - `path[-1]` = g* is already in the chain set.
 
+## `bin/compare_embeddings` -- quality benchmark script
+
+Compares chain quality between `topoalloc` and `minorminer` across configurable
+test cases.  Each case is a (topology, source graph) pair; cases are collected
+from three independent sources and then run together:
+
+- **Explicit** -- cross product of all `--topology` / `--graph` arguments.
+- **Known presets** (`--known`) -- six fixed cases:
+  K5 and K6 on chimera(3), pegasus(2), and zephyr(3).
+- **Random Erdos-Renyi graphs** (`--random-count N`) -- N connected G(n, p)
+  graphs generated with `nx.gnp_random_graph`.  Graph i uses seed
+  `base_seed + i * 1000` to keep the graph-generation seed space separated
+  from the per-run embedding seed space.  If the sampled graph is not
+  connected, the seed is incremented until a connected sample is found
+  (up to 100 retries).  The topology for random cases defaults to `--topology`
+  if given, otherwise chimera(3); it can be overridden with `--random-topology`.
+- **Random Barabasi-Albert graphs** (`--random-ba-count N`) -- N scale-free
+  B(n, m) graphs generated with `nx.barabasi_albert_graph`.  The parameter m
+  (`--random-ba-m`, default 2) is the number of edges each new node attaches to
+  existing nodes; B(n, m) is always connected for m >= 1, so no retry is
+  needed.  Seeds use offset `base_seed + 1_000_000 + i * 1000` to avoid
+  collisions with the ER seed space.  Both models share the same
+  `--random-topology` / `--random-topology-size` / `--random-nodes` options
+  and can be used together in a single run.
+
+### Verbosity levels
+
+| Level | Output |
+|-------|--------|
+| 0 | Summary table only |
+| 1 | Per-case aggregate statistics + ratio (default) |
+| 2 | Per-attempt log (seed, OK/FAIL badge, chain list, total) for both algorithms, then aggregate |
+
+The per-attempt log at level 2 is the primary tool for inspecting individual
+run behaviour -- it shows whether each algorithm succeeded or failed and what
+chain sizes it produced.
+
+### Ratio colouring
+
+The ratio (topoalloc mean / minorminer mean) is coloured in terminal output:
+green for <= 1.0, yellow for 1.0--1.1, bright yellow for 1.1--1.2, red for
+> 1.2.  Values above 1.2 also trigger a `(!)` marker and a `WARN` status in
+the summary table.
+
 ## Bug: source-zero fixed point
 
 ### Problem
