@@ -6,13 +6,12 @@ Run with:
 Chain quality metrics are reported separately via bin/compare_embeddings.
 """
 
-import networkx as nx
 import dwave_networkx as dnx
 import minorminer
+import networkx as nx
 import pytest
 
 from topoalloc import embed
-
 
 # ---------------------------------------------------------------------------
 # Benchmark fixtures
