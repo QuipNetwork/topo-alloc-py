@@ -5,12 +5,11 @@ valid minor embedding, then calls :func:`try_embed` which fixes the RNG seed
 so results are deterministic.
 """
 
+import dwave_networkx as dnx
 import networkx as nx
 import pytest
-import dwave_networkx as dnx
 
 from topoalloc import Embedding, embed
-
 
 # ---------------------------------------------------------------------------
 # Validation helper
@@ -37,9 +36,7 @@ def validate_embedding(embedding: Embedding, H: nx.Graph, G: nx.Graph) -> None:
     for h_node, chain in embedding.items():
         assert len(chain) > 0, f"chain for {h_node!r} is empty"
         for g_node in chain:
-            assert g_node in G_nodes, (
-                f"G node {g_node!r} (chain of {h_node!r}) not in G"
-            )
+            assert g_node in G_nodes, f"G node {g_node!r} (chain of {h_node!r}) not in G"
 
     # 3: chain connectivity
     for h_node, chain in embedding.items():
@@ -57,11 +54,7 @@ def validate_embedding(embedding: Embedding, H: nx.Graph, G: nx.Graph) -> None:
 
     # 5: edge coverage
     for h_u, h_v in H.edges():
-        covered = any(
-            (g_u, g_v) in G_edge_set
-            for g_u in embedding[h_u]
-            for g_v in embedding[h_v]
-        )
+        covered = any((g_u, g_v) in G_edge_set for g_u in embedding[h_u] for g_v in embedding[h_v])
         assert covered, f"H-edge ({h_u!r}, {h_v!r}) not covered"
 
 
