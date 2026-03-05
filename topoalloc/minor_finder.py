@@ -83,7 +83,9 @@ def embed(
         if result is not None:
             _prune_embedding(result, H, G)
             size = sum(len(c) for c in result.values())
-            logger.debug("attempt %d/%d succeeded: size=%d (best=%d)", attempt + 1, tries, size, best_size)
+            logger.debug(
+                "attempt %d/%d succeeded: size=%d (best=%d)", attempt + 1, tries, size, best_size
+            )
             if size < best_size:
                 best_size = size
                 best = {u: set(c) for u, c in result.items()}
@@ -124,8 +126,7 @@ def _prune_chain(u: Any, H: nx.Graph, G: nx.Graph, phi: Embedding) -> set[Any]:
 
     # Per-neighbour adjacency sets: which chain nodes border phi[j].
     nbr_adj: list[set[Any]] = [
-        {v for v in chain if any(G.has_edge(v, p) for p in phi[j])}
-        for j in neighbors
+        {v for v in chain if any(G.has_edge(v, p) for p in phi[j])} for j in neighbors
     ]
 
     improved = True
@@ -298,7 +299,7 @@ def find_minimal_vertex_model(
     dijkstra_results: list[tuple[dict[Any, float], dict[Any, list[Any]]]] = []
     for nbr in neighbors:
         dist, paths = nx.multi_source_dijkstra(G, phi[nbr], weight=edge_weight)
-        dijkstra_results.append((dist, paths))
+        dijkstra_results.append((dist, paths))  # pyright: ignore[reportArgumentType]
 
     # --- Step 3: find best anchor ---
     # When g is a Dijkstra source (g ∈ phi[nbr]), dist[g]=0 because multi-source
