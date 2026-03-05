@@ -45,7 +45,6 @@ def grid3x3() -> nx.Graph:
     return nx.grid_2d_graph(3, 3)
 
 
-
 # ---------------------------------------------------------------------------
 # topoalloc benchmarks
 # ---------------------------------------------------------------------------
@@ -73,22 +72,50 @@ def bench_embed_k6_pegasus2(benchmark, pegasus2, k6):
 
 def bench_embed_er_chimera3(benchmark, chimera3):
     seed = itertools.count()
-    benchmark.pedantic(embed, setup=lambda: ((nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), chimera3), {"tries": 10, "random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        embed,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), chimera3),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
+    )
 
 
 def bench_embed_er_pegasus2(benchmark, pegasus2):
     seed = itertools.count()
-    benchmark.pedantic(embed, setup=lambda: ((nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), pegasus2), {"tries": 10, "random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        embed,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), pegasus2),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
+    )
 
 
 def bench_embed_ba_chimera3(benchmark, chimera3):
     seed = itertools.count()
-    benchmark.pedantic(embed, setup=lambda: ((nx.barabasi_albert_graph(10, 2, seed=next(seed)), chimera3), {"tries": 10, "random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        embed,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), chimera3),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
+    )
 
 
 def bench_embed_ba_pegasus2(benchmark, pegasus2):
     seed = itertools.count()
-    benchmark.pedantic(embed, setup=lambda: ((nx.barabasi_albert_graph(10, 2, seed=next(seed)), pegasus2), {"tries": 10, "random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        embed,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), pegasus2),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -118,19 +145,47 @@ def bench_minorminer_k6_pegasus2(benchmark, pegasus2, k6):
 
 def bench_minorminer_er_chimera3(benchmark, chimera3):
     seed = itertools.count()
-    benchmark.pedantic(minorminer.find_embedding, setup=lambda: ((nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), chimera3), {"random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        minorminer.find_embedding,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), chimera3),
+            {"random_seed": 0},
+        ),
+        rounds=10,
+    )
 
 
 def bench_minorminer_er_pegasus2(benchmark, pegasus2):
     seed = itertools.count()
-    benchmark.pedantic(minorminer.find_embedding, setup=lambda: ((nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), pegasus2), {"random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        minorminer.find_embedding,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), pegasus2),
+            {"random_seed": 0},
+        ),
+        rounds=10,
+    )
 
 
 def bench_minorminer_ba_chimera3(benchmark, chimera3):
     seed = itertools.count()
-    benchmark.pedantic(minorminer.find_embedding, setup=lambda: ((nx.barabasi_albert_graph(10, 2, seed=next(seed)), chimera3), {"random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        minorminer.find_embedding,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), chimera3),
+            {"random_seed": 0},
+        ),
+        rounds=10,
+    )
 
 
 def bench_minorminer_ba_pegasus2(benchmark, pegasus2):
     seed = itertools.count()
-    benchmark.pedantic(minorminer.find_embedding, setup=lambda: ((nx.barabasi_albert_graph(10, 2, seed=next(seed)), pegasus2), {"random_seed": 0}), rounds=10)
+    benchmark.pedantic(
+        minorminer.find_embedding,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), pegasus2),
+            {"random_seed": 0},
+        ),
+        rounds=10,
+    )
