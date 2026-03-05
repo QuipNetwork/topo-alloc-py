@@ -400,7 +400,9 @@ KNOWN_CASES: list[tuple[str, int, str]] = [
     "--known", is_flag=True, help="Add preset known cases (K5/K6 on chimera/pegasus/zephyr)."
 )
 @click.option(
-    "--random-count", default=0, show_default=True,
+    "--random-count",
+    default=0,
+    show_default=True,
     help="Number of random Erdos-Renyi G(n, p) graphs to embed.",
 )
 @click.option(
@@ -413,11 +415,15 @@ KNOWN_CASES: list[tuple[str, int, str]] = [
     help="Edge probability for Erdős-Rényi G(n, p) graphs.",
 )
 @click.option(
-    "--random-ba-count", default=0, show_default=True,
+    "--random-ba-count",
+    default=0,
+    show_default=True,
     help="Number of random Barabasi-Albert B(n, m) graphs to embed.",
 )
 @click.option(
-    "--random-ba-m", default=2, show_default=True,
+    "--random-ba-m",
+    default=2,
+    show_default=True,
     help="Edges attached per new node in Barabasi-Albert graphs.",
 )
 @click.option(
@@ -523,10 +529,12 @@ def cli(
                     )
                 )
 
+    rand_topos: list[str] = []
+    built_rand_topos: dict[tuple[str, int], nx.Graph] = {}
+    rand_size = size
     if random_count > 0 or random_ba_count > 0:
         rand_topos = list(random_topologies) or list(topologies) or ["chimera"]
         rand_size = random_topology_size if random_topology_size is not None else size
-        built_rand_topos: dict[tuple[str, int], nx.Graph] = {}
         for topo_name in rand_topos:
             key = (topo_name, rand_size)
             if key not in built_rand_topos:
