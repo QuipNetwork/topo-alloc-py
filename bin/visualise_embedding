@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Render a minor embedding using Graphviz.
+
+Draws H (source) and G (target, showing only the used subgraph) side by
+side, colouring nodes and chains by H-node.
+
+Usage examples::
+
+    uv run bin/visualise_embedding
+    uv run bin/visualise_embedding --topology chimera --size 2 --graph k4
+    uv run bin/visualise_embedding --output embedding.png
+"""
+
+import itertools
+from typing import Any
+
+import click
+import dwave_networkx as dnx
+import graphviz
+import networkx as nx
+
+from topoalloc import Embedding, embed
+
+
+# Palette for colouring chains (cycles for large H).
+_PALETTE = [
+    "#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4",
+    "#42d4f4", "#f032e6", "#bfef45", "#fabed4", "#469990",
+    "#dcbeff", "#9a6324", "#800000", "#aaffc3", "#808000",
+]
+
+
+def build_topology(name: str, size: int) -> nx.Graph:
+    if name == "chimera":
+        return dnx.chimera_graph(size)
+    if name == "pegasus":
+        return dnx.pegasus_graph(size)
+    if name == "zephyr":
+        return dnx.zephyr_graph(size)
+    raise ValueError(f"unknown topology: {name!r}")
+
+
+def build_source(name: str) -> nx.Graph:
+    name_l = name.lower()
+    parts = name_l.split("x")
+    if name_l.startswith("k"):
+        return nx.complete_graph(int(name_l[1:]))
+    if name_l.startswith("p"):
+        return nx.path_graph(int(name_l[1:]))
+    if name_l.startswith("c"):
+        return nx.cycle_graph(int(name_l[1:]))
+    if len(parts) == 2:
+        return nx.grid_2d_graph(int(parts[0]), int(parts[1]))
+    raise ValueError(f"unknown source graph: {name!r}")
+
+
+def node_label(n: Any) -> str:
+    return str(n)
+
+
+def render_embedding(
+    H: nx.Graph,
+    G: nx.Graph,
+    embedding: Embedding,
+    output: str | None,
+    fmt: str,
+) -> None:
+    """Build a Graphviz document showing H and the embedded chains in G."""
+    # Map each H node to a colour.
+    colour: dict[Any, str] = {
+        h: _PALETTE[i % len(_PALETTE)] for i, h in enumerate(H.nodes())
+    }
+
+    # Reverse map: G node -> H node
+    g_to_h: dict[Any, Any] = {}
+    for h, chain in embedding.items():
+        for g in chain:
+            g_to_h[g] = h
+
+    # --- Source graph (H) ---
+    src = graphviz.Graph("H", comment="Source graph")
+    src.attr(label="Source graph H", labelloc="t")
+    for h in H.nodes():
+        src.node(node_label(h), fillcolor=colour[h], style="filled", shape="circle")
+    for u, v in H.edges():
+        src.edge(node_label(u), node_label(v))
+
+    # --- Target subgraph (used nodes + edges from G) ---
+    used_nodes: set[Any] = set(g_to_h)
+    used_g = G.subgraph(used_nodes)
+
+    tgt = graphviz.Graph("G_used", comment="Used G subgraph")
+    tgt.attr(label="Used G subgraph", labelloc="t")
+    for g in used_g.nodes():
+        h = g_to_h[g]
+        tgt.node(node_label(g), fillcolor=colour[h], style="filled", shape="square")
+    for u, v in used_g.edges():
+        same = g_to_h[u] == g_to_h[v]
+        tgt.edge(
+            node_label(u),
+            node_label(v),
+            style="solid" if same else "dashed",
+            color=colour[g_to_h[u]] if same else "gray",
+        )
+
+    # Combine both graphs in a cluster layout.
+    doc = graphviz.Graph("embedding", engine="neato")
+    doc.attr(overlap="false", splines="true")
+
+    with doc.subgraph(name="cluster_H") as c:
+        c.attr(label="H", style="dashed")
+        for line in src.body:
+            c.body.append(line)
+
+    with doc.subgraph(name="cluster_G") as c:
+        c.attr(label="G (used)", style="dashed")
+        for line in tgt.body:
+            c.body.append(line)
+
+    if output:
+        base = output.rsplit(".", 1)[0] if "." in output else output
+        doc.render(base, format=fmt, cleanup=True)
+        click.echo(f"Saved to {base}.{fmt}")
+    else:
+        doc.view(cleanup=True)
+
+
+@click.command()
+@click.option(
+    "--topology",
+    "topo_name",
+    default="chimera",
+    show_default=True,
+    type=click.Choice(["chimera", "pegasus", "zephyr"]),
+)
+@click.option("--size", default=2, show_default=True, help="Topology size parameter.")
+@click.option(
+    "--graph",
+    "graph_name",
+    default="k4",
+    show_default=True,
+    help="Source graph: k<n>, p<n>, c<n>, <r>x<c>.",
+)
+@click.option("--tries", default=50, show_default=True)
+@click.option("--seed", default=42, show_default=True)
+@click.option("--output", default=None, help="Output file (e.g. embedding.png).")
+@click.option(
+    "--format",
+    "fmt",
+    default="png",
+    show_default=True,
+    type=click.Choice(["png", "svg", "pdf"]),
+    help="Output format.",
+)
+def cli(
+    topo_name: str,
+    size: int,
+    graph_name: str,
+    tries: int,
+    seed: int,
+    output: str | None,
+    fmt: str,
+) -> None:
+    """Visualise a minor embedding using Graphviz."""
+    G = build_topology(topo_name, size)
+    H = build_source(graph_name)
+
+    click.echo(f"Embedding {graph_name} into {topo_name}({size})...")
+    embedding = embed(H, G, tries=tries, random_seed=seed)
+    if embedding is None:
+        click.echo("Failed to find an embedding.", err=True)
+        raise SystemExit(1)
+
+    click.echo(
+        f"Found embedding: {sum(len(c) for c in embedding.values())} total chain nodes"
+    )
+    render_embedding(H, G, embedding, output, fmt)
+
+
+if __name__ == "__main__":
+    cli()

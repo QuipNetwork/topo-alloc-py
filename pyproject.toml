@@ -4,4 +4,40 @@ version = "0.1.0"
 description = "A graph allocator that finds minors of adibatic quantum chip topologies"
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "networkx>=3.0",
+]
+
+[project.scripts]
+compare-embeddings = "bin.compare_embeddings:cli"
+visualise-embedding = "bin.visualise_embedding:cli"
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.0",
+    "click>=8.0",
+    "dwave-networkx>=6.0",
+    "graphviz>=0.20",
+    "matplotlib>=3.0",
+    "minorminer>=0.2",
+    "ruff>=0.0",
+]
+test = [
+    "dwave-networkx>=6.0",
+    "minorminer>=0.2",
+    "pytest>=8.0",
+    "pytest-benchmark>=4.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

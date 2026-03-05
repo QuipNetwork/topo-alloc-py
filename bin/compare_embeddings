@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Compare chain quality of topoalloc vs minorminer on D-Wave topologies.
+
+Usage examples::
+
+    uv run bin/compare_embeddings
+    uv run bin/compare_embeddings --topology pegasus --size 2 --graph k6
+    uv run bin/compare_embeddings --runs 20 --tries 30 --histogram
+"""
+
+import statistics
+import sys
+from typing import Any
+
+import click
+import dwave_networkx as dnx
+import minorminer
+import networkx as nx
+
+from topoalloc import embed, Embedding
+
+
+# ---------------------------------------------------------------------------
+# Graph builders
+# ---------------------------------------------------------------------------
+
+
+def build_topology(name: str, size: int) -> nx.Graph:
+    if name == "chimera":
+        return dnx.chimera_graph(size)
+    if name == "pegasus":
+        return dnx.pegasus_graph(size)
+    if name == "zephyr":
+        return dnx.zephyr_graph(size)
+    raise ValueError(f"unknown topology: {name!r}")
+
+
+def build_source(name: str) -> nx.Graph:
+    parts = name.lower().split("x")
+    if name.lower().startswith("k"):
+        return nx.complete_graph(int(name[1:]))
+    if name.lower().startswith("p"):
+        return nx.path_graph(int(name[1:]))
+    if name.lower().startswith("c"):
+        return nx.cycle_graph(int(name[1:]))
+    if len(parts) == 2:
+        return nx.grid_2d_graph(int(parts[0]), int(parts[1]))
+    raise ValueError(f"unknown source graph: {name!r}. Use k<n>, p<n>, c<n>, or <r>x<c>")
+
+
+# ---------------------------------------------------------------------------
+# Metrics
+# ---------------------------------------------------------------------------
+
+
+def chain_sizes(embedding: dict[Any, Any]) -> list[int]:
+    return [len(v) if hasattr(v, "__len__") else 1 for v in embedding.values()]
+
+
+def summarise(sizes: list[int]) -> dict[str, float]:
+    if not sizes:
+        return {}
+    return {
+        "min": min(sizes),
+        "max": max(sizes),
+        "mean": statistics.mean(sizes),
+        "stdev": statistics.stdev(sizes) if len(sizes) > 1 else 0.0,
+        "total": sum(sizes),
+    }
+
+
+def ratio(our: float, theirs: float) -> str:
+    if theirs == 0:
+        return "N/A"
+    r = our / theirs
+    flag = " (**)" if r > 1.2 else ""
+    return f"{r:.3f}{flag}"
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+@click.command()
+@click.option(
+    "--topology",
+    "topo_name",
+    default="chimera",
+    show_default=True,
+    type=click.Choice(["chimera", "pegasus", "zephyr"]),
+    help="Hardware topology.",
+)
+@click.option("--size", default=3, show_default=True, help="Topology size parameter.")
+@click.option(
+    "--graph",
+    "graph_name",
+    default="k5",
+    show_default=True,
+    help="Source graph: k<n>, p<n>, c<n>, <r>x<c>.",
+)
+@click.option("--runs", default=10, show_default=True, help="Number of independent runs.")
+@click.option("--tries", default=10, show_default=True, help="Embedding attempts per run.")
+@click.option("--seed", default=0, show_default=True, help="Base random seed.")
+@click.option("--histogram", is_flag=True, help="Print ASCII chain-size histogram.")
+def cli(
+    topo_name: str,
+    size: int,
+    graph_name: str,
+    runs: int,
+    tries: int,
+    seed: int,
+    histogram: bool,
+) -> None:
+    """Compare topoalloc vs minorminer chain quality."""
+    G = build_topology(topo_name, size)
+    H = build_source(graph_name)
+
+    click.echo(
+        f"Topology: {topo_name}({size})  |V|={len(G)}  |E|={G.number_of_edges()}"
+    )
+    click.echo(
+        f"Source:   {graph_name}          |V|={len(H)}  |E|={H.number_of_edges()}"
+    )
+    click.echo(f"Runs: {runs}  tries/run: {tries}\n")
+
+    our_sizes_all: list[int] = []
+    mm_sizes_all: list[int] = []
+    our_fails = 0
+    mm_fails = 0
+
+    for run in range(runs):
+        s = seed + run
+
+        our_emb: Embedding | None = embed(H, G, tries=tries, random_seed=s)
+        if our_emb is None:
+            our_fails += 1
+        else:
+            our_sizes_all.extend(chain_sizes(our_emb))
+
+        mm_raw = minorminer.find_embedding(H, G, random_seed=s)
+        if not mm_raw:
+            mm_fails += 1
+        else:
+            mm_sizes_all.extend(chain_sizes(mm_raw))
+
+    def fmt_stats(label: str, sizes: list[int], fails: int) -> None:
+        if not sizes:
+            click.echo(f"{label}: all {fails} runs failed")
+            return
+        s = summarise(sizes)
+        click.echo(
+            f"{label}: min={s['min']:.0f}  max={s['max']:.0f}"
+            f"  mean={s['mean']:.2f}  stdev={s['stdev']:.2f}"
+            f"  total={s['total']:.0f}  (fails={fails}/{runs})"
+        )
+
+    fmt_stats("topoalloc ", our_sizes_all, our_fails)
+    fmt_stats("minorminer", mm_sizes_all, mm_fails)
+
+    if our_sizes_all and mm_sizes_all:
+        our_s = summarise(our_sizes_all)
+        mm_s = summarise(mm_sizes_all)
+        click.echo("\nRatio (topoalloc / minorminer) -- (**) means >1.2x worse:")
+        for key in ("min", "max", "mean", "total"):
+            click.echo(f"  {key:5s}: {ratio(our_s[key], mm_s[key])}")
+
+    if histogram and (our_sizes_all or mm_sizes_all):
+        _print_histogram(our_sizes_all, mm_sizes_all)
+
+
+def _print_histogram(our: list[int], mm: list[int]) -> None:
+    try:
+        import matplotlib.pyplot as plt  # type: ignore[import-untyped]
+    except ImportError:
+        click.echo("matplotlib not available -- skipping histogram")
+        return
+
+    fig, ax = plt.subplots(figsize=(8, 4))
+    bins = range(
+        min(our + mm, default=1),
+        max(our + mm, default=2) + 2,
+    )
+    ax.hist(our, bins=bins, alpha=0.6, label="topoalloc", color="steelblue")
+    ax.hist(mm, bins=bins, alpha=0.6, label="minorminer", color="darkorange")
+    ax.set_xlabel("Chain size")
+    ax.set_ylabel("Count")
+    ax.set_title("Chain size distribution")
+    ax.legend()
+    plt.tight_layout()
+    plt.show()
+
+
+if __name__ == "__main__":
+    cli()
