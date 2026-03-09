@@ -285,7 +285,7 @@ def find_minimal_vertex_model(
         return beta ** max(ov, 0)
 
     # Edge weight = cost of *entering* the destination node.
-    def edge_weight(src: Any, dst: Any, _attrs: dict[str, Any]) -> float:
+    def edge_weight(_src: Any, dst: Any, _attrs: dict[str, Any]) -> float:
         return node_weight(dst)
 
     neighbors = list(H.neighbors(u))
