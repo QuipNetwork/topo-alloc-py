@@ -28,6 +28,13 @@ Heuristic history:
 | + patience counters | 1.082 | 1.113 |
 | + PFS variable ordering | **1.052** | **1.044** |
 
+**Heuristic 3 (neighbour-aware initialisation) -- not adopted.**
+
+A PFS-ordered Dijkstra init pass was benchmarked (single Dijkstra pass over
+H nodes before `_refine`).  It showed no measurable quality improvement
+(3x3 grid: 1.087 vs 1.052 baseline; within stdev noise) while adding cost of
+one extra Dijkstra pass per attempt.  Reverted.
+
 ## Speed comparison
 
 Run with `uv run pytest tests/bench_embed.py --benchmark-only` to generate

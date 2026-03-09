@@ -78,7 +78,6 @@ def embed(
     )
 
     G_nodes = list(G.nodes())
-    H_nodes = list(H.nodes())
 
     best: Embedding | None = None
     best_size = float("inf")
@@ -87,9 +86,17 @@ def embed(
         logger.debug("attempt %d/%d", attempt + 1, tries)
 
         # Initialise: one random G node per H node.
-        phi: Embedding = {u: {rng.choice(G_nodes)} for u in H_nodes}
+        phi: Embedding = {u: {rng.choice(G_nodes)} for u in H.nodes()}
 
-        result = _refine(H, G, phi, beta, rng, max_no_improvement=max_no_improvement, chainlength_patience=chainlength_patience)
+        result = _refine(
+            H,
+            G,
+            phi,
+            beta,
+            rng,
+            max_no_improvement=max_no_improvement,
+            chainlength_patience=chainlength_patience,
+        )
         if result is not None:
             _prune_embedding(result, H, G)
             size = sum(len(c) for c in result.values())
