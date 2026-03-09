@@ -35,6 +35,16 @@ H nodes before `_refine`).  It showed no measurable quality improvement
 (3x3 grid: 1.087 vs 1.052 baseline; within stdev noise) while adding cost of
 one extra Dijkstra pass per attempt.  Reverted.
 
+**Heuristic 5 (pairwise joint re-placement) -- not adopted.**
+
+For each H-edge (u, v): re-place u given phi[v], then re-place v given updated
+phi[u], accepting the pair if combined chain size decreases.  Benchmarked at
+3x3 grid: 1.074, P8: 1.075 vs baseline 1.052 / 1.044 (within noise).  The
+reason: once `_refine` converges to a single-node local minimum, re-placing u
+given the current phi[v] returns the existing phi[u] unchanged -- the pair-opt
+collapses to an extra targeted refinement pass that can't improve a converged
+solution.  Reverted.
+
 ## Speed comparison
 
 Run with `uv run pytest tests/bench_embed.py --benchmark-only` to generate
