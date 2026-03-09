@@ -16,6 +16,7 @@ visualise-embedding = "bin.visualise_embedding:cli"
 dev = [
     "basedpyright>=1.0",
     "click>=8.0",
+    "debugpy>=1.8.20",
     "dwave-networkx>=0.8",
     "graphviz>=0.20",
     "matplotlib>=3.0",
