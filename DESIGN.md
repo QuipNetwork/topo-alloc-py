@@ -23,8 +23,9 @@ Each Gauss-Seidel pass shuffles the H nodes into a random order and calls
 incrementally after each node (O(chain size) vs O(total embedding size) for a
 full recompute).
 
-Termination: stop when `max_overlap <= 1` (valid embedding), or when neither
-`max_overlap` nor `total_size` decreased compared to the previous pass (stuck).
+Termination: stop when `max_overlap <= 1` (valid embedding), or when the
+relevant metric fails to improve for `max_no_improvement` (conflict phase) or
+`chainlength_patience` (optimisation phase) consecutive passes (stuck).
 A hard cap of 200 inner iterations guards against pathological cases.
 
 ### `find_minimal_vertex_model`
@@ -51,6 +52,18 @@ For H node u with current chain `phi[u]`:
 
 ## Improvements over the basic CMR algorithm
 
+### Patience counters (max_no_improvement / chainlength_patience)
+
+Rather than stopping after a single non-improving pass, each phase maintains a
+consecutive-failure count against a configurable patience budget (both default
+to 10, matching minorminer's defaults).  The conflict phase tracks the best
+`max_overlap` seen; the optimisation phase tracks the best `total_size` seen.
+A pass resets the counter only when it strictly beats the best seen so far.
+
+This allows the algorithm to escape shallow local minima where a temporarily
+worse arrangement subsequently enables better placements in the next pass,
+which the original single-pass stop criterion would have missed.
+
 ### Keep best across all tries
 
 The original CMR algorithm returns the first valid embedding found.  Here, all
@@ -64,9 +77,9 @@ that arise from poor random starting positions.
 
 After the conflict phase resolves all overlap, `_refine` switches to an
 *optimisation phase*: Gauss-Seidel passes continue until the total chain size
-stops decreasing.  During this phase, chains are pruned inline after each node
-update (see below), so later nodes in the same pass benefit from smaller
-neighbour chains.
+fails to improve for `chainlength_patience` (default 10) consecutive passes.
+During this phase, chains are pruned inline after each node update (see below),
+so later nodes in the same pass benefit from smaller neighbour chains.
 
 ### Inline chain pruning
 

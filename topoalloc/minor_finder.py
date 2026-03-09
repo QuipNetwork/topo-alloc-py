@@ -26,6 +26,8 @@ def embed(
     G: nx.Graph,
     tries: int = 10,
     random_seed: int | None = None,
+    max_no_improvement: int = 10,
+    chainlength_patience: int = 10,
 ) -> Embedding | None:
     """Find a minor embedding of H into G using the CMR 2014 heuristic.
 
@@ -44,6 +46,13 @@ def embed(
     random_seed : int or None
         Seed for the random number generator.  Pass an integer for
         reproducible results.
+    max_no_improvement : int
+        Conflict phase patience -- maximum number of consecutive passes
+        that fail to reduce ``max_overlap`` before giving up on a restart.
+    chainlength_patience : int
+        Optimisation phase patience -- maximum number of consecutive passes
+        that fail to reduce total chain size before accepting the current
+        embedding.
 
     Returns
     -------
@@ -79,7 +88,7 @@ def embed(
         # Initialise: one random G node per H node.
         phi: Embedding = {u: {rng.choice(G_nodes)} for u in H_nodes}
 
-        result = _refine(H, G, phi, beta, rng)
+        result = _refine(H, G, phi, beta, rng, max_no_improvement=max_no_improvement, chainlength_patience=chainlength_patience)
         if result is not None:
             _prune_embedding(result, H, G)
             size = sum(len(c) for c in result.values())
@@ -162,16 +171,19 @@ def _refine(
     beta: float,
     rng: random.Random,
     max_iter: int = 200,
+    max_no_improvement: int = 10,
+    chainlength_patience: int = 10,
 ) -> Embedding | None:
     """Gauss-Seidel refinement loop.
 
     Runs in two phases:
 
-    *Conflict phase* -- while ``max_overlap > 1``: stop if the overlap does
-    not decrease for a full pass.
+    *Conflict phase* -- while ``max_overlap > 1``: stop if ``max_overlap``
+    fails to improve for ``max_no_improvement`` consecutive passes.
 
     *Optimisation phase* -- once ``max_overlap <= 1``: continue running passes
-    to shrink chain sizes; stop when ``total_size`` stops improving.
+    to shrink chain sizes; stop when ``total_size`` fails to improve for
+    ``chainlength_patience`` consecutive passes.
 
     Returns the embedding on success, or ``None`` if the conflict phase gets
     stuck before achieving validity.
@@ -179,8 +191,10 @@ def _refine(
     H_nodes = list(H.nodes())
     overlap = _compute_overlap(phi)
 
-    prev_max_overlap: int | None = None
-    prev_total_size: int | None = None
+    best_max_overlap: int = sum(max(c - 1, 0) for c in overlap.values()) + 1
+    best_total_size: int = sum(len(chain) for chain in phi.values())
+    no_improve_conflict: int = 0
+    no_improve_opt: int = 0
     valid = False
 
     for iteration in range(max_iter):
@@ -221,16 +235,23 @@ def _refine(
             valid = True
 
         if valid:
-            # Optimisation phase: keep going while chain sizes shrink.
-            if prev_total_size is not None and total_size >= prev_total_size:
-                return phi
+            # Optimisation phase: count consecutive non-improving passes.
+            if total_size < best_total_size:
+                best_total_size = total_size
+                no_improve_opt = 0
+            else:
+                no_improve_opt += 1
+                if no_improve_opt >= chainlength_patience:
+                    return phi
         else:
-            # Conflict phase: stop if overlap did not improve.
-            if prev_max_overlap is not None and max_overlap >= prev_max_overlap:
-                return None
-
-        prev_max_overlap = max_overlap
-        prev_total_size = total_size
+            # Conflict phase: count consecutive non-improving passes.
+            if max_overlap < best_max_overlap:
+                best_max_overlap = max_overlap
+                no_improve_conflict = 0
+            else:
+                no_improve_conflict += 1
+                if no_improve_conflict >= max_no_improvement:
+                    return None
 
     return phi if valid else None
 
