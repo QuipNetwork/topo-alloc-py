@@ -8,6 +8,7 @@ between :math:`\\phi(u)` and :math:`\\phi(v)`.
 Reference: https://arxiv.org/abs/1406.2741
 """
 
+import heapq
 import logging
 import random
 from collections import Counter
@@ -164,6 +165,42 @@ def _prune_embedding(phi: Embedding, H: nx.Graph, G: nx.Graph) -> None:
         phi[u] = _prune_chain(u, H, G, phi)
 
 
+def _pfs_order(H: nx.Graph, rng: random.Random) -> list[Any]:
+    """Return H nodes ordered by Priority-First Search (PFS).
+
+    Nodes are processed in BFS order, prioritised by the number of
+    already-ordered H-neighbours -- nodes with more placed neighbours have
+    denser Dijkstra source sets in ``find_minimal_vertex_model`` and thus
+    produce shorter paths and smaller chains.  Ties are broken by a random
+    shuffle performed before ordering, so the result is reproducible given the
+    same RNG state but varied across passes.
+    """
+    nodes = list(H.nodes())
+    rng.shuffle(nodes)
+    idx = {u: i for i, u in enumerate(nodes)}
+
+    unvisited = set(nodes)
+    ordered: list[Any] = []
+    priority: dict[Any, int] = {u: 0 for u in nodes}
+
+    # Min-heap entries: (-priority, shuffle_index, node).
+    heap: list[tuple[int, int, Any]] = [(0, idx[u], u) for u in nodes]
+    heapq.heapify(heap)
+
+    while heap and unvisited:
+        _, _, u = heapq.heappop(heap)
+        if u not in unvisited:
+            continue
+        unvisited.discard(u)
+        ordered.append(u)
+        for v in H.neighbors(u):
+            if v in unvisited:
+                priority[v] += 1
+                heapq.heappush(heap, (-priority[v], idx[v], v))
+
+    return ordered
+
+
 def _refine(
     H: nx.Graph,
     G: nx.Graph,
@@ -188,7 +225,6 @@ def _refine(
     Returns the embedding on success, or ``None`` if the conflict phase gets
     stuck before achieving validity.
     """
-    H_nodes = list(H.nodes())
     overlap = _compute_overlap(phi)
 
     best_max_overlap: int = sum(max(c - 1, 0) for c in overlap.values()) + 1
@@ -198,9 +234,18 @@ def _refine(
     valid = False
 
     for iteration in range(max_iter):
-        rng.shuffle(H_nodes)
+        # Conflict phase: PFS ordering -- nodes with more placed H-neighbours
+        # are processed first, giving shorter Dijkstra paths.
+        # Optimisation phase: longest chains first -- focuses pruning effort
+        # where chain size reduction has the most impact.
+        if valid:
+            nodes_shuffled = list(H.nodes())
+            rng.shuffle(nodes_shuffled)
+            order = sorted(nodes_shuffled, key=lambda u: -len(phi[u]))
+        else:
+            order = _pfs_order(H, rng)
 
-        for u in H_nodes:
+        for u in order:
             old_chain = phi[u]
             new_chain = find_minimal_vertex_model(u, H, G, phi, overlap, beta)
 

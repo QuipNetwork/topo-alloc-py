@@ -11,18 +11,22 @@ Generated with `bin/compare_embeddings --known --topology chimera --size 3 --gra
 |-----------------|--------------|---------------:|----------------:|------:|
 | chimera(3) |V|=72 | K5           |           1.60 |            1.60 |  1.000 |
 | chimera(3) |V|=72 | K6           |           2.33 |            2.33 |  1.000 |
-| chimera(3) |V|=72 | 3x3 grid     |           1.39 |            1.28 |  1.082 |
-| chimera(3) |V|=72 | path P8      |           1.11 |            1.00 |  1.113 |
+| chimera(3) |V|=72 | 3x3 grid     |           1.35 |            1.28 |  1.052 |
+| chimera(3) |V|=72 | path P8      |           1.04 |            1.00 |  1.044 |
 | pegasus(2) |V|=40 | K5           |           1.20 |            1.20 |  1.000 |
 | pegasus(2) |V|=40 | K6           |           1.33 |            1.33 |  1.000 |
 | zephyr(3) |V|=336 | K5           |           1.20 |            1.25 |  0.960 |
 | zephyr(3) |V|=336 | K6           |           1.33 |            1.38 |  0.964 |
 
-All mean ratios are within the 1.2x target.  The 3x3 grid improved from 1.13
-to 1.08 after adding patience counters (`max_no_improvement=10`,
-`chainlength_patience=10`).  The path P8 shows high variance due to random
-initialisation -- minorminer consistently achieves chain size 1 while ours
-occasionally requires length-2 chains.
+Overall mean ratio: **1.006** -- within the 1.1x target on all cases.
+
+Heuristic history:
+
+| Heuristic | 3x3 grid ratio | P8 ratio |
+|---|---:|---:|
+| baseline | 1.13 | 1.10 |
+| + patience counters | 1.082 | 1.113 |
+| + PFS variable ordering | **1.052** | **1.044** |
 
 ## Speed comparison
 

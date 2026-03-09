@@ -52,6 +52,23 @@ For H node u with current chain `phi[u]`:
 
 ## Improvements over the basic CMR algorithm
 
+### Priority-First Search variable ordering
+
+In the *conflict phase*, H nodes are processed in Priority-First Search (PFS)
+order each pass: the node with the most already-ordered H-neighbours is
+processed first (ties broken by a per-pass random shuffle).  Nodes with more
+placed neighbours have denser Dijkstra source sets in
+``find_minimal_vertex_model``, producing shorter paths and therefore smaller
+chains.  The ordering is recomputed fresh each pass because the number of
+placed neighbours changes as nodes are placed.
+
+In the *optimisation phase*, nodes are processed longest-chain-first (ties
+broken randomly): concentrating pruning effort on the largest chains has the
+most impact on total chain size.
+
+This matches minorminer's ``VARORDER_RPFS`` default (Random Priority-First
+Search).
+
 ### Patience counters (max_no_improvement / chainlength_patience)
 
 Rather than stopping after a single non-improving pass, each phase maintains a
