@@ -1,10 +1,5 @@
-"""
-The minor allocator for arbitrary adibatic quantum chip topologies.
+"""topoalloc -- minor embedding heuristic for quantum annealer topologies."""
 
-The algorithm is inspired by
-[Jun Cai, William G. Macready, Aidan Roy (2014)](https://arxiv.org/abs/1406.2741).
-"""
+from topoalloc.minor_finder import Embedding, embed, find_minimal_vertex_model
 
-from .minor_finder import Embedding, embed
-
-__all__ = ["Embedding", "embed"]
+__all__ = ["Embedding", "embed", "find_minimal_vertex_model"]

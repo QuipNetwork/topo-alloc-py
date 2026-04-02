@@ -1,17 +1,12 @@
-"""
-Benchmarks for the minor_finder module vs. D-Wave's minorminer.
+"""Benchmarks comparing topoalloc vs minorminer on D-Wave topologies.
 
 Run with:
-    uv run pytest tests/bench_embed.py --benchmark-only -v
+    uv run pytest tests/bench_embed.py --benchmark-only
 
-Parametrised over:
-  - Hardware topology: Chimera(3), Pegasus(2)
-  - Source graph type: Barabasi-Albert (sparse random connected),
-                       complete graph (dense, hardest case)
-  - Source graph size: 4, 8, 12 nodes
+Chain quality metrics are reported separately via bin/compare_embeddings.
 """
 
-import random
+import itertools
 
 import dwave_networkx as dnx
 import minorminer
@@ -20,110 +15,177 @@ import pytest
 
 from topoalloc import embed
 
-
 # ---------------------------------------------------------------------------
-# Shared hardware graphs (built once per session)
+# Benchmark fixtures
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(scope="session")
+
+@pytest.fixture(scope="module")
 def chimera3() -> nx.Graph:
-    return dnx.chimera_graph(3)   # 72 nodes, 204 edges
+    return dnx.chimera_graph(3)
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def pegasus2() -> nx.Graph:
-    return dnx.pegasus_graph(2)   # 40 nodes, 164 edges
+    return dnx.pegasus_graph(2)
+
+
+@pytest.fixture(scope="module")
+def k5() -> nx.Graph:
+    return nx.complete_graph(5)
+
+
+@pytest.fixture(scope="module")
+def k6() -> nx.Graph:
+    return nx.complete_graph(6)
+
+
+@pytest.fixture(scope="module")
+def grid3x3() -> nx.Graph:
+    return nx.grid_2d_graph(3, 3)
 
 
 # ---------------------------------------------------------------------------
-# Source-graph factories
+# topoalloc benchmarks
 # ---------------------------------------------------------------------------
 
-def make_barabasi_albert(n: int, seed: int = 0) -> nx.Graph:
-    """Random connected scale-free graph with ~2n edges."""
-    return nx.barabasi_albert_graph(n, m=2, seed=seed)
+
+def bench_embed_k5_chimera3(benchmark, chimera3, k5):
+    benchmark(embed, k5, chimera3, tries=10, random_seed=0)
 
 
-def make_complete(n: int) -> nx.Graph:
-    return nx.complete_graph(n)
+def bench_embed_k6_chimera3(benchmark, chimera3, k6):
+    benchmark(embed, k6, chimera3, tries=10, random_seed=0)
 
 
-# ---------------------------------------------------------------------------
-# Helper: build a list of (label, H_graph) pairs for parametrize
-# ---------------------------------------------------------------------------
-
-_SIZES = [4, 8, 12]
-
-SOURCE_GRAPHS = [
-    (f"ba{n}",  make_barabasi_albert(n)) for n in _SIZES
-] + [
-    (f"k{n}",   make_complete(n))        for n in _SIZES
-]
-
-SOURCE_IDS = [label for label, _ in SOURCE_GRAPHS]
+def bench_embed_grid_chimera3(benchmark, chimera3, grid3x3):
+    benchmark(embed, grid3x3, chimera3, tries=10, random_seed=0)
 
 
-# ---------------------------------------------------------------------------
-# our embed — Chimera(3)
-# ---------------------------------------------------------------------------
-
-@pytest.mark.benchmark(group="chimera3")
-@pytest.mark.parametrize("label,H", SOURCE_GRAPHS, ids=SOURCE_IDS)
-def bench_ours_chimera3(benchmark, label, H, chimera3):
-    G = chimera3
-
-    def setup():
-        return (H, G), {"rng": random.Random(42), "beta": 4.0, "tries": 30}
-
-    benchmark.pedantic(embed, setup=setup, rounds=20, warmup_rounds=2)
+def bench_embed_k5_pegasus2(benchmark, pegasus2, k5):
+    benchmark(embed, k5, pegasus2, tries=10, random_seed=0)
 
 
-# ---------------------------------------------------------------------------
-# minorminer — Chimera(3)
-# ---------------------------------------------------------------------------
+def bench_embed_k6_pegasus2(benchmark, pegasus2, k6):
+    benchmark(embed, k6, pegasus2, tries=10, random_seed=0)
 
-@pytest.mark.benchmark(group="chimera3")
-@pytest.mark.parametrize("label,H", SOURCE_GRAPHS, ids=SOURCE_IDS)
-def bench_minorminer_chimera3(benchmark, label, H, chimera3):
-    G = chimera3
 
+def bench_embed_er_chimera3(benchmark, chimera3):
+    seed = itertools.count()
     benchmark.pedantic(
-        minorminer.find_embedding,
-        args=(H, G),
-        kwargs={"random_seed": 42, "tries": 30},
-        rounds=20,
-        warmup_rounds=2,
+        embed,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), chimera3),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
+    )
+
+
+def bench_embed_er_pegasus2(benchmark, pegasus2):
+    seed = itertools.count()
+    benchmark.pedantic(
+        embed,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), pegasus2),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
+    )
+
+
+def bench_embed_ba_chimera3(benchmark, chimera3):
+    seed = itertools.count()
+    benchmark.pedantic(
+        embed,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), chimera3),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
+    )
+
+
+def bench_embed_ba_pegasus2(benchmark, pegasus2):
+    seed = itertools.count()
+    benchmark.pedantic(
+        embed,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), pegasus2),
+            {"tries": 10, "random_seed": 0},
+        ),
+        rounds=10,
     )
 
 
 # ---------------------------------------------------------------------------
-# our embed — Pegasus(2)
+# minorminer baselines
 # ---------------------------------------------------------------------------
 
-@pytest.mark.benchmark(group="pegasus2")
-@pytest.mark.parametrize("label,H", SOURCE_GRAPHS, ids=SOURCE_IDS)
-def bench_ours_pegasus2(benchmark, label, H, pegasus2):
-    G = pegasus2
 
-    def setup():
-        return (H, G), {"rng": random.Random(42), "beta": 4.0, "tries": 30}
-
-    benchmark.pedantic(embed, setup=setup, rounds=20, warmup_rounds=2)
+def bench_minorminer_k5_chimera3(benchmark, chimera3, k5):
+    benchmark(minorminer.find_embedding, k5, chimera3, random_seed=0)
 
 
-# ---------------------------------------------------------------------------
-# minorminer — Pegasus(2)
-# ---------------------------------------------------------------------------
+def bench_minorminer_k6_chimera3(benchmark, chimera3, k6):
+    benchmark(minorminer.find_embedding, k6, chimera3, random_seed=0)
 
-@pytest.mark.benchmark(group="pegasus2")
-@pytest.mark.parametrize("label,H", SOURCE_GRAPHS, ids=SOURCE_IDS)
-def bench_minorminer_pegasus2(benchmark, label, H, pegasus2):
-    G = pegasus2
 
+def bench_minorminer_grid_chimera3(benchmark, chimera3, grid3x3):
+    benchmark(minorminer.find_embedding, grid3x3, chimera3, random_seed=0)
+
+
+def bench_minorminer_k5_pegasus2(benchmark, pegasus2, k5):
+    benchmark(minorminer.find_embedding, k5, pegasus2, random_seed=0)
+
+
+def bench_minorminer_k6_pegasus2(benchmark, pegasus2, k6):
+    benchmark(minorminer.find_embedding, k6, pegasus2, random_seed=0)
+
+
+def bench_minorminer_er_chimera3(benchmark, chimera3):
+    seed = itertools.count()
     benchmark.pedantic(
         minorminer.find_embedding,
-        args=(H, G),
-        kwargs={"random_seed": 42, "tries": 30},
-        rounds=20,
-        warmup_rounds=2,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), chimera3),
+            {"random_seed": 0},
+        ),
+        rounds=10,
+    )
+
+
+def bench_minorminer_er_pegasus2(benchmark, pegasus2):
+    seed = itertools.count()
+    benchmark.pedantic(
+        minorminer.find_embedding,
+        setup=lambda: (
+            (nx.erdos_renyi_graph(10, 0.4, seed=next(seed)), pegasus2),
+            {"random_seed": 0},
+        ),
+        rounds=10,
+    )
+
+
+def bench_minorminer_ba_chimera3(benchmark, chimera3):
+    seed = itertools.count()
+    benchmark.pedantic(
+        minorminer.find_embedding,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), chimera3),
+            {"random_seed": 0},
+        ),
+        rounds=10,
+    )
+
+
+def bench_minorminer_ba_pegasus2(benchmark, pegasus2):
+    seed = itertools.count()
+    benchmark.pedantic(
+        minorminer.find_embedding,
+        setup=lambda: (
+            (nx.barabasi_albert_graph(10, 2, seed=next(seed)), pegasus2),
+            {"random_seed": 0},
+        ),
+        rounds=10,
     )

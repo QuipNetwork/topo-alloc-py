@@ -5,23 +5,45 @@ description = "A graph allocator that finds minors of adibatic quantum chip topo
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "networkx>=3.6.1",
+    "networkx>=3.0",
 ]
 
-[tool.pytest.ini_options]
-python_files = ["test_*.py", "bench_*.py"]
-python_functions = ["test_*", "bench_*"]
+[project.scripts]
+compare-embeddings = "bin.compare_embeddings:cli"
+visualise-embedding = "bin.visualise_embedding:cli"
 
 [dependency-groups]
 dev = [
-    "basedpyright>=1.38.2",
-    "click>=8.3.1",
-    "dwave-networkx>=0.8.18",
-    "flake8>=7.3.0",
-    "graphviz>=0.21",
-    "matplotlib>=3.10.8",
-    "minorminer>=0.2.21",
-    "pytest>=9.0.2",
-    "pytest-benchmark>=5.2.3",
-    "ruff>=0.15.4",
+    "basedpyright>=1.0",
+    "click>=8.0",
+    "debugpy>=1.8.20",
+    "dwave-networkx>=0.8",
+    "graphviz>=0.20",
+    "matplotlib>=3.0",
+    "minorminer>=0.2",
+    "ruff>=0.0",
 ]
+test = [
+    "dwave-networkx>=0.8",
+    "minorminer>=0.2",
+    "pytest>=8.0",
+    "pytest-benchmark>=4.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["topoalloc"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py", "bench_*.py"]
+python_functions = ["test_*", "bench_*"]

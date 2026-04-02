@@ -1,144 +1,405 @@
-from __future__ import annotations
+"""Minor embedding heuristic based on Cai, Macready, Roy 2014.
 
+:math:`\\phi : V(H) \\to 2^{V(G)}` is a *model* of H in G when every
+:math:`\\phi(u)` induces a connected subgraph of G, chains are pairwise
+disjoint, and each H-edge :math:`(u, v)` is covered by some G-edge
+between :math:`\\phi(u)` and :math:`\\phi(v)`.
+
+Reference: https://arxiv.org/abs/1406.2741
+"""
+
+import heapq
 import logging
 import random
-from collections import defaultdict
+from collections import Counter
+from typing import Any
 
 import networkx as nx
 
 logger = logging.getLogger(__name__)
 
-type Embedding[VH, VG] = dict[VH, set[VG]]
+# Type alias: maps each H node to the set of G nodes forming its chain.
+Embedding = dict[Any, set[Any]]
 
 
-def embed[VH, VG](
-    H: nx.Graph[VH],
-    G: nx.Graph[VG],
-    *,
-    rng: random.Random = random.Random(),
+def embed(
+    H: nx.Graph,
+    G: nx.Graph,
     tries: int = 10,
-) -> Embedding[VH, VG] | None:
-    beta = nx.diameter(G)
+    random_seed: int | None = None,
+    max_no_improvement: int = 10,
+    chainlength_patience: int = 10,
+) -> Embedding | None:
+    """Find a minor embedding of H into G using the CMR 2014 heuristic.
+
+    Runs up to *tries* independent Gauss-Seidel refinement passes, each
+    starting from a fresh random initialisation.  Returns the first valid
+    embedding found, or ``None`` if all attempts fail.
+
+    Parameters
+    ----------
+    H : nx.Graph
+        Source graph to embed.
+    G : nx.Graph
+        Target hardware graph.
+    tries : int
+        Number of independent random restarts.
+    random_seed : int or None
+        Seed for the random number generator.  Pass an integer for
+        reproducible results.
+    max_no_improvement : int
+        Conflict phase patience -- maximum number of consecutive passes
+        that fail to reduce ``max_overlap`` before giving up on a restart.
+    chainlength_patience : int
+        Optimisation phase patience -- maximum number of consecutive passes
+        that fail to reduce total chain size before accepting the current
+        embedding.
+
+    Returns
+    -------
+    Embedding or None
+        :math:`\\{u: \\phi(u)\\}` mapping each H node to its G chain, or
+        ``None`` when no valid embedding was found.
+    """
+    if len(H) == 0:
+        return {}
+
+    rng = random.Random(random_seed)
+
+    # beta = D (graph diameter) as in the paper.
+    beta = float(nx.diameter(G))
     logger.info(
-        "embed: |H|=%d nodes %d edges, |G|=%d nodes %d edges, beta=%.3f, tries=%d",
-        H.number_of_nodes(),
+        "embed: |H|=%d |E(H)|=%d  |G|=%d beta=%.0f tries=%d",
+        len(H),
         H.number_of_edges(),
-        G.number_of_nodes(),
-        G.number_of_edges(),
+        len(G),
         beta,
         tries,
     )
 
-    xs: list[VH] = sorted(list(H.nodes()), key=lambda v: H.degree(v))
-    phi: dict[VH, list[VG]] = {x: [] for x in xs}
-    logger.debug("embed: processing order %s", xs)
+    G_nodes = list(G.nodes())
 
-    last_maximum_overlap: int | None = None
-    last_model_size: int | None = None
+    best: Embedding | None = None
+    best_size = float("inf")
 
-    def count_overlap(g: VG) -> int:
-        return sum(1 for phi_x in phi.values() if g in phi_x)
+    for attempt in range(tries):
+        logger.debug("attempt %d/%d", attempt + 1, tries)
 
-    def has_model_improved() -> bool:
-        nonlocal last_maximum_overlap, last_model_size
+        # Initialise: one random G node per H node.
+        phi: Embedding = {u: {rng.choice(G_nodes)} for u in H.nodes()}
 
-        def maximum_overlap() -> int:
-            return max(map(count_overlap, list(G.nodes())))
-
-        def model_size() -> int:
-            return sum(len(phi_x) for phi_x in phi.values())
-
-        curr_maximum_overlap = maximum_overlap()
-        curr_model_size = model_size()
-        improved = (
-            last_maximum_overlap is None
-            or last_model_size is None
-            or curr_maximum_overlap < last_maximum_overlap
-            or curr_model_size < last_model_size
+        result = _refine(
+            H,
+            G,
+            phi,
+            beta,
+            rng,
+            max_no_improvement=max_no_improvement,
+            chainlength_patience=chainlength_patience,
         )
-        if improved:
-            last_maximum_overlap = curr_maximum_overlap
-            last_model_size = curr_model_size
-        logger.debug(
-            "embed: max_overlap=%d, model_size=%d, improved=%s",
-            curr_maximum_overlap,
-            curr_model_size,
-            improved,
-        )
-        return improved
-
-    for t in range(tries):
-        if t > 0:
-            rng.shuffle(xs)
-        logger.debug("embed: --- try %d/%d --- order %s", t + 1, tries, xs)
-        for i in xs:
-            overlaps: dict[VG, int] = {
-                g: sum(1 for j, ys in phi.items() if i != j and g in ys)
-                for g in G.nodes
-            }
-            adj_models: dict[VH, list[VG]] = {j: phi[j] for j in xs if j in H[i]}
-            old_chain = list(phi[i])
-            phi[i] = find_minimal_vertex_model(
-                G,
-                overlaps=overlaps,
-                beta=beta,
-                adj_models=adj_models,
-                rng=rng,
+        if result is not None:
+            _prune_embedding(result, H, G)
+            size = sum(len(c) for c in result.values())
+            logger.debug(
+                "attempt %d/%d succeeded: size=%d (best=%d)", attempt + 1, tries, size, best_size
             )
-            logger.debug("embed: H-node %s: %s -> %s", i, old_chain, phi[i])
-        if not has_model_improved():
-            logger.debug("embed: no improvement, stopping early after try %d", t + 1)
-            break
+            if size < best_size:
+                best_size = size
+                best = {u: set(c) for u, c in result.items()}
 
-    if all(count_overlap(g) <= 1 for g in G.nodes):
-        embedding = {x: set(ys) for x, ys in phi.items()}
-        logger.info(
-            "embed: success, chain sizes: %s", {k: len(v) for k, v in embedding.items()}
-        )
-        return embedding
+    if best is not None:
+        logger.info("best embedding: size=%d", best_size)
     else:
-        overlapping = [g for g in G.nodes if count_overlap(g) > 1]
-        logger.info("embed: failed, %d G-nodes still overlapping", len(overlapping))
-        return None
+        logger.warning("no embedding found after %d tries", tries)
+    return best
 
 
-def find_minimal_vertex_model[VH, VG](
-    G: nx.Graph[VG],
-    *,
-    overlaps: dict[VG, int],
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _compute_overlap(phi: Embedding) -> Counter[Any]:
+    """Return a counter of how many chains each G node appears in."""
+    overlap: Counter[Any] = Counter()
+    for chain in phi.values():
+        for v in chain:
+            overlap[v] += 1
+    return overlap
+
+
+def _prune_chain(u: Any, H: nx.Graph, G: nx.Graph, phi: Embedding) -> set[Any]:
+    """Remove redundant nodes from the chain of H node *u*.
+
+    Iteratively tries to remove each chain node.  A node can be removed when
+    the remaining chain is still connected in G and still touches every
+    H-neighbour model.  Continues until no more nodes can be removed.
+    """
+    chain = set(phi[u])
+    neighbors = list(H.neighbors(u))
+
+    if not neighbors:
+        return {next(iter(chain))}
+
+    # Per-neighbour adjacency sets: which chain nodes border phi[j].
+    nbr_adj: list[set[Any]] = [
+        {v for v in chain if any(G.has_edge(v, p) for p in phi[j])} for j in neighbors
+    ]
+
+    improved = True
+    while improved and len(chain) > 1:
+        improved = False
+        for v in list(chain):
+            new_chain = chain - {v}
+            # Check connectivity of the smaller chain.
+            if not nx.is_connected(G.subgraph(new_chain)):
+                continue
+            # Check that no neighbour loses all its adjacent nodes.
+            new_adj = [{w for w in adj if w != v} for adj in nbr_adj]
+            if any(not a for a in new_adj):
+                continue
+            chain = new_chain
+            nbr_adj = new_adj
+            improved = True
+            break  # Restart scan with updated chain.
+
+    return chain
+
+
+def _prune_embedding(phi: Embedding, H: nx.Graph, G: nx.Graph) -> None:
+    """Prune all chains in *phi* in-place."""
+    for u in H.nodes():
+        phi[u] = _prune_chain(u, H, G, phi)
+
+
+def _pfs_order(H: nx.Graph, rng: random.Random) -> list[Any]:
+    """Return H nodes ordered by Priority-First Search (PFS).
+
+    Nodes are processed in BFS order, prioritised by the number of
+    already-ordered H-neighbours -- nodes with more placed neighbours have
+    denser Dijkstra source sets in ``find_minimal_vertex_model`` and thus
+    produce shorter paths and smaller chains.  Ties are broken by a random
+    shuffle performed before ordering, so the result is reproducible given the
+    same RNG state but varied across passes.
+    """
+    nodes = list(H.nodes())
+    rng.shuffle(nodes)
+    idx = {u: i for i, u in enumerate(nodes)}
+
+    unvisited = set(nodes)
+    ordered: list[Any] = []
+    priority: dict[Any, int] = {u: 0 for u in nodes}
+
+    # Min-heap entries: (-priority, shuffle_index, node).
+    heap: list[tuple[int, int, Any]] = [(0, idx[u], u) for u in nodes]
+    heapq.heapify(heap)
+
+    while heap and unvisited:
+        _, _, u = heapq.heappop(heap)
+        if u not in unvisited:
+            continue
+        unvisited.discard(u)
+        ordered.append(u)
+        for v in H.neighbors(u):
+            if v in unvisited:
+                priority[v] += 1
+                heapq.heappush(heap, (-priority[v], idx[v], v))
+
+    return ordered
+
+
+def _refine(
+    H: nx.Graph,
+    G: nx.Graph,
+    phi: Embedding,
     beta: float,
-    adj_models: dict[VH, list[VG]],
     rng: random.Random,
-) -> list[VG]:
-    def weight(v: VG) -> float:
-        return beta ** overlaps[v]
+    max_iter: int = 200,
+    max_no_improvement: int = 10,
+    chainlength_patience: int = 10,
+) -> Embedding | None:
+    """Gauss-Seidel refinement loop.
 
-    if all(not model for model in adj_models):
-        return rng.sample(list(G.nodes()), 1)
+    Runs in two phases:
 
-    cost: defaultdict[VG, dict[VH, float]] = defaultdict(dict)
-    paths: defaultdict[VG, dict[VH, list[VG]]] = defaultdict(dict)
-    for g in G.nodes:
-        for j, phi_j in adj_models.items():
-            if not phi_j:
-                cost[g][j] = 0
-            elif g in phi_j:
-                cost[g][j] = weight(g)
+    *Conflict phase* -- while ``max_overlap > 1``: stop if ``max_overlap``
+    fails to improve for ``max_no_improvement`` consecutive passes.
+
+    *Optimisation phase* -- once ``max_overlap <= 1``: continue running passes
+    to shrink chain sizes; stop when ``total_size`` fails to improve for
+    ``chainlength_patience`` consecutive passes.
+
+    Returns the embedding on success, or ``None`` if the conflict phase gets
+    stuck before achieving validity.
+    """
+    overlap = _compute_overlap(phi)
+
+    best_max_overlap: int = sum(max(c - 1, 0) for c in overlap.values()) + 1
+    best_total_size: int = sum(len(chain) for chain in phi.values())
+    no_improve_conflict: int = 0
+    no_improve_opt: int = 0
+    valid = False
+
+    for iteration in range(max_iter):
+        # Conflict phase: PFS ordering -- nodes with more placed H-neighbours
+        # are processed first, giving shorter Dijkstra paths.
+        # Optimisation phase: longest chains first -- focuses pruning effort
+        # where chain size reduction has the most impact.
+        if valid:
+            nodes_shuffled = list(H.nodes())
+            rng.shuffle(nodes_shuffled)
+            order = sorted(nodes_shuffled, key=lambda u: -len(phi[u]))
+        else:
+            order = _pfs_order(H, rng)
+
+        for u in order:
+            old_chain = phi[u]
+            new_chain = find_minimal_vertex_model(u, H, G, phi, overlap, beta)
+
+            # Incrementally update overlap counter.
+            for v in old_chain:
+                overlap[v] -= 1
+            for v in new_chain:
+                overlap[v] += 1
+            phi[u] = new_chain
+
+            # During the optimisation phase prune inline so that subsequent
+            # nodes benefit from smaller neighbour chains.
+            if valid:
+                pruned = _prune_chain(u, H, G, phi)
+                for v in new_chain:
+                    overlap[v] -= 1
+                for v in pruned:
+                    overlap[v] += 1
+                phi[u] = pruned
+
+        max_overlap = max(overlap.values(), default=0)
+        total_size = sum(len(chain) for chain in phi.values())
+
+        logger.debug(
+            "iter %d: max_overlap=%d total_size=%d",
+            iteration,
+            max_overlap,
+            total_size,
+        )
+
+        if max_overlap <= 1:
+            valid = True
+
+        if valid:
+            # Optimisation phase: count consecutive non-improving passes.
+            if total_size < best_total_size:
+                best_total_size = total_size
+                no_improve_opt = 0
             else:
-                dist: float
-                path: list[VG]
-                dist, path = nx.multi_source_dijkstra(  # pyright: ignore[reportAssignmentType]
-                    G, sources=phi_j, target=g, weight=lambda u, v, data: weight(v)
-                )
-                cost[g][j] = dist
-                paths[g][j] = path[1:-1]
+                no_improve_opt += 1
+                if no_improve_opt >= chainlength_patience:
+                    return phi
+        else:
+            # Conflict phase: count consecutive non-improving passes.
+            if max_overlap < best_max_overlap:
+                best_max_overlap = max_overlap
+                no_improve_conflict = 0
+            else:
+                no_improve_conflict += 1
+                if no_improve_conflict >= max_no_improvement:
+                    return None
 
-    cheapest: VG = min(cost, key=lambda g: sum(cost[g].values()))
-    model = sum(paths[cheapest].values(), [cheapest])
-    logger.debug(
-        "find_minimal_vertex_model: anchor=%s, cost=%.3f, model=%s",
-        cheapest,
-        sum(cost[cheapest].values()),
-        model,
-    )
-    return model
+    return phi if valid else None
+
+
+def find_minimal_vertex_model(
+    u: Any,
+    H: nx.Graph,
+    G: nx.Graph,
+    phi: Embedding,
+    overlap: Counter[Any],
+    beta: float,
+) -> set[Any]:
+    """Compute the optimal chain for H node *u* given the current embedding.
+
+    Algorithm (Section 3 of the paper):
+
+    1. Build a node-weight function :math:`w(v) = \\beta^{\\text{overlap}(v)}`
+       that excludes *u*'s own chain, so overlap-free nodes cost 1 and
+       contested nodes cost exponentially more.
+    2. Run multi-source Dijkstra from each neighbour's model to obtain
+       shortest-path distances and routes to every G node.
+    3. Choose the anchor :math:`g^*` that minimises the total path cost
+       summed over all neighbours.
+    4. Build the chain as :math:`\\{g^*\\}` plus all intermediate path
+       nodes on the routes from each neighbour model to :math:`g^*`.
+
+    Parameters
+    ----------
+    u : Any
+        The H node being re-placed.
+    H, G : nx.Graph
+        Source and target graphs.
+    phi : Embedding
+        Current (possibly overlapping) embedding -- *mutated externally*.
+    overlap : Counter
+        Per-G-node chain count for the current ``phi``.
+    beta : float
+        Base for the exponential node-weight (= diameter of G).
+
+    Returns
+    -------
+    set
+        New chain for *u* in G.
+    """
+    # Temporarily subtract u's chain from the overlap view.
+    temp_overlap = Counter(overlap)
+    for v in phi[u]:
+        temp_overlap[v] -= 1
+
+    def node_weight(v: Any) -> float:
+        ov = temp_overlap.get(v, 0)
+        return beta ** max(ov, 0)
+
+    # Edge weight = cost of *entering* the destination node.
+    def edge_weight(_src: Any, dst: Any, _attrs: dict[str, Any]) -> float:
+        return node_weight(dst)
+
+    neighbors = list(H.neighbors(u))
+
+    # Isolated node: pick the lightest G node.
+    if not neighbors:
+        g_star = min(G.nodes(), key=node_weight)
+        return {g_star}
+
+    # --- Step 2: shortest paths from each neighbour model ---
+    dijkstra_results: list[tuple[dict[Any, float], dict[Any, list[Any]]]] = []
+    for nbr in neighbors:
+        dist, paths = nx.multi_source_dijkstra(G, phi[nbr], weight=edge_weight)
+        dijkstra_results.append((dist, paths))  # pyright: ignore[reportArgumentType]
+
+    # --- Step 3: find best anchor ---
+    # When g is a Dijkstra source (g ∈ phi[nbr]), dist[g]=0 because multi-source
+    # Dijkstra initialises sources at cost 0.  We still need to pay node_weight(g)
+    # to account for g's own occupation, so substitute it for the zero distance.
+    phi_nbr_sets = [phi[nbr] for nbr in neighbors]
+
+    def total_cost(g: Any) -> float:
+        total = 0.0
+        for (dist, _), nbr_set in zip(dijkstra_results, phi_nbr_sets):
+            if g in nbr_set:
+                total += node_weight(g)
+            else:
+                total += dist.get(g, float("inf"))
+        return total
+
+    g_star = min(G.nodes(), key=total_cost)
+
+    # --- Step 4: build chain ---
+    # Each path is [source ∈ phi[nbr], ..., g_star].
+    # path[1:-1] are the intermediate nodes (exclude the neighbour's chain
+    # node and the anchor, which is already in the chain set).
+    chain: set[Any] = {g_star}
+    for _, paths in dijkstra_results:
+        if g_star in paths:
+            path = paths[g_star]
+            for node in path[1:-1]:
+                chain.add(node)
+
+    return chain
