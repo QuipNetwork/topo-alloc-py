@@ -1,5 +1,8 @@
 # quip-topo-alloc
 
+> [!WARNING]
+> Work in progress -- APIs, heuristics, benchmark numbers, and docs may change.
+
 A Python library for finding **minor embeddings** of graphs into D-Wave quantum
 annealer hardware topologies (Chimera, Pegasus, Zephyr).
 
