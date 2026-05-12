@@ -64,6 +64,10 @@ def embed(
     if len(H) == 0:
         return {}
 
+    if len(H) > len(G):
+        logger.warning("embed: |H|=%d > |G|=%d, embedding impossible", len(H), len(G))
+        return None
+
     rng = random.Random(random_seed)
 
     # beta = D (graph diameter) as in the paper.
