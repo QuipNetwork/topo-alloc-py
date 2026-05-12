@@ -215,3 +215,24 @@ def test_reproducibility(chimera3: nx.Graph) -> None:
     emb1 = embed(H, chimera3, tries=50, random_seed=7)
     emb2 = embed(H, chimera3, tries=50, random_seed=7)
     assert emb1 == emb2
+
+
+# ---------------------------------------------------------------------------
+# Source graph larger than target -- early rejection
+# ---------------------------------------------------------------------------
+
+
+def test_source_larger_than_target() -> None:
+    """embed must return None when |V(H)| > |V(G)| on the smallest topology."""
+    G = dnx.chimera_graph(1)  # 8 nodes
+    H = nx.complete_graph(len(G) + 1)
+    assert embed(H, G, tries=1) is None
+
+
+def test_source_equal_size_does_not_reject() -> None:
+    """embed must NOT early-reject when |V(H)| == |V(G)|."""
+    G = dnx.chimera_graph(1)  # 8 nodes
+    H = nx.path_graph(len(G))
+    result = embed(H, G, tries=20, random_seed=42)
+    assert result is not None
+    validate_embedding(result, H, G)
