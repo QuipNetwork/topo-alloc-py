@@ -32,12 +32,10 @@ GRAPH_FAMILIES: dict[str, tuple[str, bool, str, str]] = {
     "star": ("Star S_n", False, "leaves", ""),
     "complete_bipartite": ("Complete Bipartite K_{n,m}", True, "partition 1", "partition 2"),
     "grid": ("Grid G_{n,m}", True, "rows", "columns"),
-    "ladder": ("Ladder L_n", False, "rungs", ""),
     "gear": ("Gear G_n", False, "spokes", ""),
     "prism": ("Prism P_n", False, "sides", ""),
     "friendship": ("Friendship F_n", False, "triangles", ""),
     "barbell": ("Barbell B_{n,m}", True, "clique size", "path length"),
-    "empty": ("Empty E_n", False, "nodes", ""),
     "random_tree": ("Random Tree T_n", False, "nodes", ""),
     "balanced_tree": ("Balanced Tree B_{r,h}", True, "branching factor", "height"),
     "kneser": ("Kneser K_{n,k}", True, "n", "k"),
@@ -66,8 +64,6 @@ def build_source(family: str, param1: int, param2: int = 0) -> tuple[nx.Graph, s
     if family == "grid":
         cols = param2 or param1
         return nx.grid_2d_graph(param1, cols), f"Grid({param1},{cols})"
-    if family == "ladder":
-        return nx.ladder_graph(param1), f"Ladder({param1})"
     if family == "gear":
         gear = nx.Graph()
         hub = 0
@@ -90,8 +86,6 @@ def build_source(family: str, param1: int, param2: int = 0) -> tuple[nx.Graph, s
         return graph, f"Friendship({param1})"
     if family == "barbell":
         return nx.barbell_graph(param1, param2), f"Barbell({param1},{param2})"
-    if family == "empty":
-        return nx.empty_graph(param1), f"E_{param1}"
     if family == "random_tree":
         return nx.random_labeled_tree(param1), f"RandomTree({param1})"
     if family == "balanced_tree":

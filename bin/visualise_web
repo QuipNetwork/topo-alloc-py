@@ -193,7 +193,6 @@ HTML = """<!DOCTYPE html>
         if (sel === 'random') updateRandMax();
       }
       radios.forEach(function(r) { r.addEventListener('change', update); });
-      update();
 
       // Show/hide param2 based on selected family.
       var familyData = __family_data_json__;
@@ -206,7 +205,6 @@ HTML = """<!DOCTYPE html>
         document.getElementById('param2-label').textContent = info.param2_label || 'param2';
       }
       fsel.addEventListener('change', updateFamily);
-      updateFamily();
 
       // Random graph max edges hint.
       var randN = form.querySelector('input[name="rand_n"]');
@@ -220,6 +218,10 @@ HTML = """<!DOCTYPE html>
         randM.max = maxE > 0 ? maxE : '';
       }
       randN.addEventListener('input', updateRandMax);
+
+      // Initial state -- must run after all vars and functions are defined.
+      update();
+      updateFamily();
       updateRandMax();
     })();
   </script>
@@ -248,7 +250,7 @@ HTML = """<!DOCTYPE html>
   __stats_html__
 
   <script>
-    var opts = { edges: { smooth: false }, physics: { enabled: false } };
+    var opts = { edges: { smooth: false }, physics: { enabled: false }, nodes: { font: { size: 14, bold: true, color: '#ffffff' } } };
 
     // Source graph
     (function() {
@@ -368,9 +370,15 @@ def index() -> Response:
     # --- Source graph vis-network data ---
     h_nodes_json = "[]"
     h_edges_json = "[]"
+    h_pos = None
     if h_graph is not None and len(h_graph) > 0:
-        h_pos = topology_layout(h_graph, topology_name=None, scale=250.0)
-        h_nodes_json, h_edges_json = source_graph_vis_json(h_graph, h_pos)
+        h_family = family_val if source == "family" else None
+        h_pos = topology_layout(h_graph, topology_name=None, graph_family=h_family, scale=250.0)
+        # Uniform color on load, per-node colors after embedding.
+        use_uniform = action != "embed"
+        h_nodes_json, h_edges_json = source_graph_vis_json(
+            h_graph, h_pos, uniform_color="#4363d8" if use_uniform else None,
+        )
 
     # --- Embedding ---
     emb_nodes_json = "[]"

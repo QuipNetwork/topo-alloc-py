@@ -69,10 +69,13 @@ def source_graph_vis_json(
     graph: Any,
     positions: dict[Any, tuple[float, float]],
     palette: list[str] | None = None,
+    uniform_color: str | None = None,
 ) -> tuple[str, str]:
     """Build vis-network JSON for the source graph H.
 
-    Each node gets a color from the palette matching the embedding panel.
+    When *uniform_color* is set, all nodes use that color (used for the
+    "Load Graph" preview).  When None, each node gets a color from the
+    palette to match its chain in the embedding panel.
     """
     colors = palette or PALETTE
     h_nodes = list(graph.nodes())
@@ -82,13 +85,14 @@ def source_graph_vis_json(
         if node not in positions:
             continue
         pos_x, pos_y = positions[node]
+        node_color = uniform_color if uniform_color else colors[idx % len(colors)]
         nodes.append({
             "id": _node_id(node),
             "label": str(node),
             "x": pos_x,
             "y": pos_y,
-            "color": colors[idx % len(colors)],
-            "shape": "dot",
+            "color": node_color,
+            "shape": "circle",
             "physics": False,
         })
 
@@ -157,7 +161,7 @@ def embedding_vis_json(
             "x": pos_x,
             "y": pos_y,
             "color": g_to_color[g_node],
-            "shape": "square",
+            "shape": "box",
             "physics": False,
         })
 
