@@ -17,13 +17,22 @@ URL Parameters (all optional)::
 """
 
 import json
+import random
 
 import click
 import networkx as nx
 from flask import Flask, Response, request
 
 from topoalloc import embed
-from utils import GRAPH_FAMILIES, build_source, build_topology, chain_sizes, summarise
+from utils import (
+    GRAPH_FAMILIES,
+    build_source,
+    build_topology,
+    chain_sizes,
+    random_ba_graph,
+    random_connected_er_graph,
+    summarise,
+)
 from utils.layout import topology_layout
 from visualize import PALETTE, embedding_vis_json, source_graph_vis_json
 
@@ -65,15 +74,30 @@ def parse_source_graph(args: dict) -> tuple[nx.Graph | None, str]:
             return None, "Invalid edge list -- expected format: 0-1,1-2,2-0"
 
     if source == "random":
+        rand_type = args.get("rand_type", "erdos_renyi")
         rand_n = int(args.get("rand_n", 12))
-        rand_m = int(args.get("rand_m", 12))
-        max_edges = rand_n * (rand_n - 1) // 2
+        rand_connected = args.get("rand_connected", "0") == "1"
+        # Use a fresh random seed each time so Load Graph produces a new graph.
+        seed = random.randint(0, 2**31)
+
         if rand_n < 1:
             return None, "Need at least 1 node."
-        if rand_m > max_edges:
-            return None, f"Too many edges: {rand_n} nodes can have at most {max_edges} edges."
-        graph = nx.gnm_random_graph(rand_n, rand_m)
-        return graph, f"Random G({rand_n},{rand_m})"
+
+        try:
+            if rand_type == "barabasi_albert":
+                edges_per_node = int(args.get("rand_p2", 2))
+                graph = random_ba_graph(rand_n, edges_per_node, seed=seed)
+                return graph, f"BA({rand_n}, m={edges_per_node})"
+
+            # Erdos-Renyi (default).
+            edge_prob = float(args.get("rand_p2", 0.4))
+            if rand_connected:
+                graph = random_connected_er_graph(rand_n, edge_prob, seed=seed)
+                return graph, f"ER({rand_n}, p={edge_prob:.2f}, connected)"
+            graph = nx.gnp_random_graph(rand_n, edge_prob, seed=seed)
+            return graph, f"ER({rand_n}, p={edge_prob:.2f})"
+        except (ValueError, RuntimeError) as err:
+            return None, f"Invalid random graph parameters: {err}"
 
     return None, ""
 
@@ -153,9 +177,13 @@ HTML = """<!DOCTYPE html>
           <div class="ctrl-indent"><input type="text" name="edges" value="__edges_val__" placeholder="0-1,1-2,2-3,3-0" style="width:260px" __edges_disabled__></div>
           <label class="ctrl-radio"><input type="radio" name="source" value="random" __random_checked__> Random graph</label>
           <div class="ctrl-indent">
-            nodes=<input type="number" name="rand_n" value="__rand_n_val__" min="1" max="200" style="width:55px" __random_disabled__>
-            edges=<input type="number" name="rand_m" value="__rand_m_val__" min="0" style="width:55px" __random_disabled__>
-            <span id="rand-max-hint" style="color:#999;font-size:11px">__rand_max_hint__</span>
+            <select name="rand_type" id="rand-type-select" __random_disabled__>__rand_type_options__</select>
+            <label style="margin-left:8px;font-size:11px"><input type="checkbox" name="rand_connected" value="1" __rand_connected_checked__ __random_disabled__> connected only</label>
+            <div style="margin-top:4px">
+              nodes=<input type="number" name="rand_n" value="__rand_n_val__" min="1" max="200" style="width:55px" __random_disabled__>
+              <span id="rand-p2-wrap"><span id="rand-p2-label">__rand_p2_label__</span>=<input type="number" name="rand_p2" value="__rand_p2_val__" min="0" style="width:55px" step="__rand_p2_step__" __random_disabled__></span>
+              <span id="rand-max-hint" style="color:#999;font-size:11px">__rand_max_hint__</span>
+            </div>
           </div>
         </div>
         <div class="ctrl-group">
@@ -188,9 +216,11 @@ HTML = """<!DOCTYPE html>
         form.querySelector('input[name="param2"]').disabled = (sel !== 'family');
         form.querySelector('input[name="edges"]').disabled = (sel !== 'edges');
         form.querySelector('input[name="rand_n"]').disabled = (sel !== 'random');
-        form.querySelector('input[name="rand_m"]').disabled = (sel !== 'random');
+        form.querySelector('input[name="rand_p2"]').disabled = (sel !== 'random');
+        form.querySelector('select[name="rand_type"]').disabled = (sel !== 'random');
+        form.querySelector('input[name="rand_connected"]').disabled = (sel !== 'random');
         if (sel === 'family') updateFamily();
-        if (sel === 'random') updateRandMax();
+        if (sel === 'random') updateRandom();
       }
       radios.forEach(function(r) { r.addEventListener('change', update); });
 
@@ -206,23 +236,38 @@ HTML = """<!DOCTYPE html>
       }
       fsel.addEventListener('change', updateFamily);
 
-      // Random graph max edges hint.
+      // Random graph type switching and param hints.
+      var randTypeSelect = document.getElementById('rand-type-select');
       var randN = form.querySelector('input[name="rand_n"]');
-      var randM = form.querySelector('input[name="rand_m"]');
+      var randP2 = form.querySelector('input[name="rand_p2"]');
       var randHint = document.getElementById('rand-max-hint');
-      function updateRandMax() {
+      var randP2Label = document.getElementById('rand-p2-label');
+
+      var randConnected = form.querySelector('input[name="rand_connected"]');
+      var randTypeInfo = {
+        'erdos_renyi': { p2_label: 'edge prob', step: '0.05', always_connected: false, hint_fn: function(n) { return n > 0 ? '(0.0 - 1.0)' : ''; } },
+        'barabasi_albert': { p2_label: 'edges/node', step: '1', always_connected: true, hint_fn: function(n) { return n > 1 ? '(1 - ' + (n-1) + ')' : ''; } }
+      };
+
+      function updateRandom() {
+        var rtype = randTypeSelect.value;
+        var info = randTypeInfo[rtype];
+        if (!info) return;
+        randP2Label.textContent = info.p2_label;
+        randP2.step = info.step;
         var node_count = parseInt(randN.value) || 0;
-        var maxE = node_count * (node_count - 1) / 2;
-        randHint.textContent = node_count > 0 ? '(max ' + maxE + ')' : '';
-        if (parseInt(randM.value) > maxE && maxE > 0) randM.value = maxE;
-        randM.max = maxE > 0 ? maxE : '';
+        randHint.textContent = info.hint_fn(node_count);
+        // BA is always connected -- disable the checkbox.
+        randConnected.disabled = info.always_connected;
+        if (info.always_connected) randConnected.checked = false;
       }
-      randN.addEventListener('input', updateRandMax);
+      randTypeSelect.addEventListener('change', updateRandom);
+      randN.addEventListener('input', updateRandom);
 
       // Initial state -- must run after all vars and functions are defined.
       update();
       updateFamily();
-      updateRandMax();
+      updateRandom();
     })();
   </script>
 
@@ -300,8 +345,10 @@ def index() -> Response:
     param1_val = args.get("param1", "5")
     param2_val = args.get("param2", "0")
     edges_val = args.get("edges", "")
+    rand_type_val = args.get("rand_type", "erdos_renyi")
     rand_n_val = args.get("rand_n", "12")
-    rand_m_val = args.get("rand_m", "12")
+    rand_p2_val = args.get("rand_p2", "0.4")
+    rand_connected_val = args.get("rand_connected", "0")
     topo_name = args.get("topology", "chimera")
     topo_size_val = args.get("topo_size", "3")
     tries_val = args.get("tries", "10")
@@ -340,12 +387,27 @@ def index() -> Response:
         sel = " selected" if topo_key == topo_name else ""
         topo_options += f'<option value="{topo_key}"{sel}>{topo_label}</option>'
 
-    # Random graph max edges hint.
-    try:
-        rand_n_int = int(rand_n_val)
-        rand_max_hint = f"(max {rand_n_int * (rand_n_int - 1) // 2})" if rand_n_int > 0 else ""
-    except ValueError:
-        rand_max_hint = ""
+    # Random type dropdown options.
+    rand_type_options = ""
+    for rtype, rlabel in [("erdos_renyi", "Erdos-Renyi G(n, p)"), ("barabasi_albert", "Barabasi-Albert B(n, m)")]:
+        sel = " selected" if rtype == rand_type_val else ""
+        rand_type_options += f'<option value="{rtype}"{sel}>{rlabel}</option>'
+
+    rand_connected_checked = "checked" if rand_connected_val == "1" else ""
+
+    # Random graph hint and param2 label/step.
+    if rand_type_val == "barabasi_albert":
+        rand_p2_label = "edges/node"
+        rand_p2_step = "1"
+        try:
+            rand_n_int = int(rand_n_val)
+            rand_max_hint = f"(1 - {rand_n_int - 1})" if rand_n_int > 1 else ""
+        except ValueError:
+            rand_max_hint = ""
+    else:
+        rand_p2_label = "edge prob"
+        rand_p2_step = "0.05"
+        rand_max_hint = "(0.0 - 1.0)"
 
     # --- Parse graphs ---
     h_graph, h_desc = parse_source_graph(args)
@@ -475,8 +537,12 @@ def index() -> Response:
         "__param1_val__": param1_val,
         "__param2_val__": param2_val,
         "__edges_val__": edges_val,
+        "__rand_type_options__": rand_type_options,
+        "__rand_connected_checked__": rand_connected_checked,
         "__rand_n_val__": rand_n_val,
-        "__rand_m_val__": rand_m_val,
+        "__rand_p2_val__": rand_p2_val,
+        "__rand_p2_label__": rand_p2_label,
+        "__rand_p2_step__": rand_p2_step,
         "__rand_max_hint__": rand_max_hint,
         "__topo_options__": topo_options,
         "__topo_size_val__": topo_size_val,
