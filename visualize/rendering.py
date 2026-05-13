@@ -115,17 +115,26 @@ def embedding_vis_json(
     embedding: dict[Any, set[Any]],
     palette: list[str] | None = None,
 ) -> tuple[str, str]:
-    """Build vis-network JSON for an embedding result.
+    """Build vis-network JSON showing the full topology with the embedding overlaid.
 
-    Nodes are colored by which H vertex they belong to. Intra-chain edges
-    are solid, inter-chain edges are dashed gray.
+    All qubits in the topology are shown:
+    - Used qubits are colored by their H vertex (square shape, bold label).
+    - Unused qubits are shown in light gray with their number (small dot).
+
+    All couplers in the topology are shown:
+    - Intra-chain couplers: solid, colored, thick -- connects qubits within
+      the same chain.
+    - Inter-chain couplers: dashed, colored -- connects qubits from different
+      chains (covers an H edge).
+    - Unused couplers: thin light gray -- part of the topology but not used
+      by the embedding.
 
     Parameters
     ----------
     graph : nx.Graph
-        The target hardware graph G.
+        The full target hardware graph G.
     positions : dict
-        Node positions for G (from ``topology_layout``).
+        Node positions for all G nodes (from ``topology_layout``).
     embedding : dict
         Mapping of H node -> set of G nodes.
     palette : list[str] or None
@@ -148,38 +157,76 @@ def embedding_vis_json(
             g_to_h[g_node] = h_node
             g_to_color[g_node] = node_color
 
-    # Build nodes (only used G nodes).
     used_nodes = set(g_to_h)
+
+    # Build nodes -- all qubits in the topology.
     nodes = []
-    for g_node in sorted(used_nodes, key=str):
+    for g_node in sorted(graph.nodes(), key=str):
         if g_node not in positions:
             continue
         pos_x, pos_y = positions[g_node]
-        nodes.append({
-            "id": _node_id(g_node),
-            "label": str(g_node),
-            "x": pos_x,
-            "y": pos_y,
-            "color": g_to_color[g_node],
-            "shape": "box",
-            "physics": False,
-        })
+        if g_node in used_nodes:
+            nodes.append({
+                "id": _node_id(g_node),
+                "label": str(g_node),
+                "x": pos_x,
+                "y": pos_y,
+                "color": g_to_color[g_node],
+                "shape": "box",
+                "size": 12,
+                "font": {"color": "#ffffff", "size": 12, "bold": True},
+                "physics": False,
+            })
+        else:
+            nodes.append({
+                "id": _node_id(g_node),
+                "label": str(g_node),
+                "x": pos_x,
+                "y": pos_y,
+                "color": "#e0e0e0",
+                "shape": "dot",
+                "size": 6,
+                "font": {"color": "#bdbdbd", "size": 8},
+                "physics": False,
+            })
 
-    # Build edges (only between used nodes).
+    # Build edges -- all couplers in the topology.
     edges = []
     edge_id = 0
     for edge_source, edge_target in graph.edges():
-        if edge_source not in used_nodes or edge_target not in used_nodes:
-            continue
-        same_chain = g_to_h.get(edge_source) == g_to_h.get(edge_target)
-        edges.append({
-            "id": edge_id,
-            "from": _node_id(edge_source),
-            "to": _node_id(edge_target),
-            "color": g_to_color[edge_source] if same_chain else "#cccccc",
-            "dashes": not same_chain,
-            "width": 2 if same_chain else 1,
-        })
+        source_used = edge_source in used_nodes
+        target_used = edge_target in used_nodes
+
+        if source_used and target_used:
+            same_chain = g_to_h[edge_source] == g_to_h[edge_target]
+            if same_chain:
+                # Intra-chain coupler: solid, colored, thick.
+                edges.append({
+                    "id": edge_id,
+                    "from": _node_id(edge_source),
+                    "to": _node_id(edge_target),
+                    "color": g_to_color[edge_source],
+                    "width": 3,
+                })
+            else:
+                # Inter-chain coupler: dashed, colored.
+                edges.append({
+                    "id": edge_id,
+                    "from": _node_id(edge_source),
+                    "to": _node_id(edge_target),
+                    "color": "#666666",
+                    "dashes": True,
+                    "width": 2,
+                })
+        else:
+            # Unused coupler: thin gray.
+            edges.append({
+                "id": edge_id,
+                "from": _node_id(edge_source),
+                "to": _node_id(edge_target),
+                "color": "#eeeeee",
+                "width": 0.5,
+            })
         edge_id += 1
 
     return json.dumps(nodes), json.dumps(edges)

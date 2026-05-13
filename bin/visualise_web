@@ -134,7 +134,7 @@ HTML = """<!DOCTYPE html>
     .panel { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px; margin-bottom: 16px; }
     .graphs-row { display: flex; gap: 16px; margin-bottom: 16px; }
     .graphs-row > .panel { flex: 1; }
-    .graph-box { height: 400px; border: 1px solid #eee; border-radius: 4px; }
+    .graph-box { height: 500px; border: 1px solid #eee; border-radius: 4px; }
     .meta { font-size: 11px; color: #555; line-height: 1.6; }
     .ctrl-grid { display: flex; gap: 32px; }
     .ctrl-group { display: flex; flex-direction: column; gap: 6px; }
@@ -282,6 +282,11 @@ HTML = """<!DOCTYPE html>
       <h2>Embedding Result — __g_desc__</h2>
       <div class="meta">__g_meta__</div>
       <div id="embedding-graph" class="graph-box"></div>
+      <div id="embedding-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;">
+        <span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:3px;background:#e6194b;vertical-align:middle;margin-right:4px;"></span> intra-chain coupler</span>
+        <span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:2px;border-top:2px dashed #666;vertical-align:middle;margin-right:4px;"></span> inter-chain coupler</span>
+        <span><span style="display:inline-block;width:20px;height:1px;background:#eee;vertical-align:middle;margin-right:4px;"></span> unused coupler</span>
+      </div>
     </div>
   </div>
 
@@ -322,6 +327,7 @@ HTML = """<!DOCTYPE html>
           opts
         );
         net.fit({ padding: 30 });
+        document.getElementById('embedding-legend').style.display = '';
       }
     })();
   </script>
@@ -476,7 +482,7 @@ def index() -> Response:
                 )
             else:
                 # Compute vis-network data for embedding.
-                g_pos = topology_layout(g_graph, topology_name=g_topo_name, scale=400.0)
+                g_pos = topology_layout(g_graph, topology_name=g_topo_name, scale=800.0)
                 emb_nodes_json, emb_edges_json = embedding_vis_json(
                     g_graph, g_pos, embedding,
                 )
