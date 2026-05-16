@@ -450,6 +450,7 @@ def index() -> Response:
         if error:
             result_html = f'<div class="error-banner">{error}</div>'
         else:
+            assert h_graph is not None and g_graph is not None
             tries = int(tries_val)
             seed = int(seed_val)
             g_pos = topology_layout(g_graph, topology_name=g_topo_name, scale=800.0)
@@ -635,7 +636,7 @@ def _build_single_stats_html(
         rows += (
             f'<tr>'
             f'<td><span class="color-dot" style="background:{color}"></span>{h_node}</td>'
-            f'<td>{len(chain)}</td>'
+            f'<td><span class="color-dot" style="background:{color}"></span>{len(chain)}</td>'
             f'<td>{{{chain_str}}}</td>'
             f'</tr>'
         )
@@ -645,11 +646,11 @@ def _build_single_stats_html(
         f'<tr><th>H node</th><th>Chain size</th><th>Chain nodes</th></tr>'
         f'{rows}</table>'
         f'<div class="aggregate">'
-        f'Total: {int(stats["total"])} &nbsp; '
-        f'Min: {int(stats["min"])} &nbsp; '
-        f'Max: {int(stats["max"])} &nbsp; '
-        f'Mean: {stats["mean"]:.2f} &nbsp; '
-        f'Stdev: {stats["stdev"]:.2f}'
+        f'Total chain nodes: {int(stats["total"])} &nbsp; '
+        f'Min chain size: {int(stats["min"])} &nbsp; '
+        f'Max chain size: {int(stats["max"])} &nbsp; '
+        f'Mean chain size: {stats["mean"]:.2f} &nbsp; '
+        f'Standard deviation: {stats["stdev"]:.2f}'
         f'</div></div>'
     )
 
@@ -709,7 +710,9 @@ def _build_compare_stats_html(
 ) -> str:
     """Build side-by-side chain statistics HTML for compare mode."""
     # Per-node comparison table.
-    h_nodes = list((our_emb or mm_emb).keys())
+    reference_emb = our_emb if our_emb is not None else mm_emb
+    assert reference_emb is not None
+    h_nodes = list(reference_emb.keys())
     rows = ""
     for idx, h_node in enumerate(h_nodes):
         color = PALETTE[idx % len(PALETTE)]
@@ -730,15 +733,22 @@ def _build_compare_stats_html(
         rows += (
             f'<tr>'
             f'<td><span class="color-dot" style="background:{color}"></span>{h_node}</td>'
-            f'<td style="text-align:right">{our_size}</td>'
+            f'<td><span class="color-dot" style="background:{color}"></span> {our_size}</td>'
             f'<td style="font-size:11px">{our_nodes}</td>'
-            f'<td style="text-align:right">{mm_size}</td>'
+            f'<td><span class="color-dot" style="background:{color}"></span> {mm_size}</td>'
             f'<td style="font-size:11px">{mm_nodes}</td>'
             f'</tr>'
         )
 
     # Aggregate comparison.
     agg_rows = ""
+    metric_labels = {
+        "total": "Total chain nodes",
+        "min": "Min chain size",
+        "max": "Max chain size",
+        "mean": "Mean chain size",
+        "stdev": "Standard deviation",
+    }
     for key in ("total", "min", "max", "mean", "stdev"):
         our_val = f'{our_stats[key]:.2f}' if our_stats else "—"
         mm_val = f'{mm_stats[key]:.2f}' if mm_stats else "—"
@@ -748,7 +758,7 @@ def _build_compare_stats_html(
             ratio_str = _color_ratio(ratio)
         agg_rows += (
             f'<tr>'
-            f'<td style="font-weight:bold">{key}</td>'
+            f'<td style="font-weight:bold">{metric_labels[key]}</td>'
             f'<td style="text-align:right">{our_val}</td>'
             f'<td style="text-align:right">{mm_val}</td>'
             f'<td style="text-align:right">{ratio_str}</td>'
@@ -759,9 +769,9 @@ def _build_compare_stats_html(
         f'<div class="panel"><h2>Chain Statistics — Comparison</h2>'
         f'<table class="stats-table">'
         f'<tr><th>H node</th>'
-        f'<th style="text-align:right;color:#1565c0;">size</th>'
+        f'<th style="color:#1565c0;">size</th>'
         f'<th style="color:#1565c0;">topoalloc chain</th>'
-        f'<th style="text-align:right;color:#e65100;">size</th>'
+        f'<th style="color:#e65100;">size</th>'
         f'<th style="color:#e65100;">minorminer chain</th></tr>'
         f'{rows}</table>'
         f'<table class="stats-table" style="margin-top:12px;">'
