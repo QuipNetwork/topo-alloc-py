@@ -14,12 +14,14 @@ URL Parameters (all optional)::
     topology=chimera&topo_size=3
     tries=10&seed=42
     action=embed
+    action=compare
 """
 
 import json
 import random
 
 import click
+import minorminer
 import networkx as nx
 from flask import Flask, Response, request
 
@@ -198,6 +200,7 @@ HTML = """<!DOCTYPE html>
           <div class="ctrl-row" style="margin-top:12px;">
             <button type="submit" name="action" value="load" class="run-btn" style="background:#555;">Load Graph</button>
             <button type="submit" name="action" value="embed" class="run-btn" style="background:#1565c0;">Run Embedding</button>
+            <button type="submit" name="action" value="compare" class="run-btn" style="background:#e65100;">Compare</button>
           </div>
         </div>
       </div>
@@ -271,23 +274,11 @@ HTML = """<!DOCTYPE html>
     })();
   </script>
 
-  <!-- Graphs Row -->
-  <div class="graphs-row">
-    <div class="panel">
-      <h2>Source Graph H — __h_desc__</h2>
-      <div class="meta">__h_meta__</div>
-      <div id="source-graph" class="graph-box"></div>
-    </div>
-    <div class="panel">
-      <h2>Embedding Result — __g_desc__</h2>
-      <div class="meta">__g_meta__</div>
-      <div id="embedding-graph" class="graph-box"></div>
-      <div id="embedding-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;">
-        <span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:3px;background:#e6194b;vertical-align:middle;margin-right:4px;"></span> intra-chain coupler</span>
-        <span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:2px;border-top:2px dashed #666;vertical-align:middle;margin-right:4px;"></span> inter-chain coupler</span>
-        <span><span style="display:inline-block;width:20px;height:1px;background:#eee;vertical-align:middle;margin-right:4px;"></span> unused coupler</span>
-      </div>
-    </div>
+  <!-- Source Graph -->
+  <div class="panel">
+    <h2>Source Graph H — __h_desc__</h2>
+    <div class="meta">__h_meta__</div>
+    <div id="source-graph" class="graph-box"></div>
   </div>
 
   <!-- Result / Error -->
@@ -296,40 +287,36 @@ HTML = """<!DOCTYPE html>
     <div id="result-container">__result_html__</div>
   </div>
 
+  <!-- Embedding panels (single or side-by-side) -->
+  __embedding_panels_html__
+
   <!-- Chain Statistics -->
   __stats_html__
 
   <script>
     var opts = { edges: { smooth: false }, physics: { enabled: false }, nodes: { font: { size: 14, bold: true, color: '#ffffff' } } };
+    var legend_html = '<span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:3px;background:#e6194b;vertical-align:middle;margin-right:4px;"></span> intra-chain</span><span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:2px;border-top:2px dashed #666;vertical-align:middle;margin-right:4px;"></span> inter-chain</span><span><span style="display:inline-block;width:20px;height:1px;background:#eee;vertical-align:middle;margin-right:4px;"></span> unused</span>';
+
+    function renderGraph(containerId, nodesData, edgesData, showLegend) {
+      if (nodesData.length === 0) return;
+      var container = document.getElementById(containerId);
+      var net = new vis.Network(
+        container,
+        { nodes: new vis.DataSet(nodesData), edges: new vis.DataSet(edgesData) },
+        opts
+      );
+      net.fit({ padding: 30 });
+      if (showLegend) {
+        var legendEl = document.getElementById(containerId + '-legend');
+        if (legendEl) { legendEl.innerHTML = legend_html; legendEl.style.display = ''; }
+      }
+    }
 
     // Source graph
-    (function() {
-      var nodes_data = __h_nodes_json__;
-      var edges_data = __h_edges_json__;
-      if (nodes_data.length > 0) {
-        var net = new vis.Network(
-          document.getElementById('source-graph'),
-          { nodes: new vis.DataSet(nodes_data), edges: new vis.DataSet(edges_data) },
-          opts
-        );
-        net.fit({ padding: 30 });
-      }
-    })();
+    renderGraph('source-graph', __h_nodes_json__, __h_edges_json__, false);
 
-    // Embedding graph
-    (function() {
-      var nodes_data = __emb_nodes_json__;
-      var edges_data = __emb_edges_json__;
-      if (nodes_data.length > 0) {
-        var net = new vis.Network(
-          document.getElementById('embedding-graph'),
-          { nodes: new vis.DataSet(nodes_data), edges: new vis.DataSet(edges_data) },
-          opts
-        );
-        net.fit({ padding: 30 });
-        document.getElementById('embedding-legend').style.display = '';
-      }
-    })();
+    // Embedding graph(s)
+    __embedding_scripts__
   </script>
 </body>
 </html>"""
@@ -442,91 +429,99 @@ def index() -> Response:
     if h_graph is not None and len(h_graph) > 0:
         h_family = family_val if source == "family" else None
         h_pos = topology_layout(h_graph, topology_name=None, graph_family=h_family, scale=250.0)
-        # Uniform color on load, per-node colors after embedding.
-        use_uniform = action != "embed"
+        # Uniform color on load, per-node colors after embedding/compare.
+        use_uniform = action not in ("embed", "compare")
         h_nodes_json, h_edges_json = source_graph_vis_json(
             h_graph, h_pos, uniform_color="#4363d8" if use_uniform else None,
         )
 
     # --- Embedding ---
-    emb_nodes_json = "[]"
-    emb_edges_json = "[]"
-    result_html = '<div class="meta">Click "Load Graph" to preview or "Run Embedding" to embed.</div>'
+    result_html = '<div class="meta">Click "Load Graph" to preview, "Run Embedding" to embed, or "Compare" to compare with minorminer.</div>'
+    embedding_panels_html = ""
+    embedding_scripts = ""
     stats_html = ""
 
     if action == "load":
-        result_html = '<div class="meta">Graphs loaded. Click "Run Embedding" to embed H into G.</div>'
+        result_html = '<div class="meta">Graphs loaded. Click "Run Embedding" or "Compare".</div>'
 
-    elif action == "embed":
-        if h_graph is None:
-            result_html = f'<div class="error-banner">{h_desc or "No source graph selected."}</div>'
-        elif g_graph is None:
-            result_html = f'<div class="error-banner">{g_desc}</div>'
-        elif len(h_graph) == 0:
-            result_html = '<div class="error-banner">Source graph is empty.</div>'
-        elif len(h_graph) > len(g_graph):
-            result_html = (
-                f'<div class="error-banner">Source graph has more nodes ({len(h_graph)}) '
-                f'than target topology ({len(g_graph)}) -- embedding is impossible.</div>'
-            )
+    elif action in ("embed", "compare"):
+        # Validate inputs.
+        error = _validate_embed_inputs(h_graph, g_graph, h_desc)
+        if error:
+            result_html = f'<div class="error-banner">{error}</div>'
         else:
             tries = int(tries_val)
             seed = int(seed_val)
-            embedding = embed(h_graph, g_graph, tries=tries, random_seed=seed)
+            g_pos = topology_layout(g_graph, topology_name=g_topo_name, scale=800.0)
 
-            if embedding is None:
-                result_html = (
-                    f'<div class="error-banner">Embedding failed -- no valid embedding '
-                    f'found after {tries} tries. Try increasing tries or using a larger '
-                    f'topology.</div>'
-                )
+            # Run topoalloc.
+            our_emb = embed(h_graph, g_graph, tries=tries, random_seed=seed)
+
+            if action == "embed":
+                # Single embedding mode.
+                if our_emb is None:
+                    result_html = (
+                        f'<div class="error-banner">Embedding failed -- no valid embedding '
+                        f'found after {tries} tries.</div>'
+                    )
+                else:
+                    emb_nodes, emb_edges = embedding_vis_json(g_graph, g_pos, our_emb)
+                    our_stats = summarise(chain_sizes(our_emb))
+
+                    result_html = (
+                        f'<div class="success-banner">Embedding found: '
+                        f'{int(our_stats["total"])} total chain nodes across '
+                        f'{len(our_emb)} chains.</div>'
+                    )
+                    embedding_panels_html = _single_embedding_panel(g_desc, g_meta)
+                    embedding_scripts = (
+                        f"renderGraph('embedding-graph', {emb_nodes}, {emb_edges}, true);"
+                    )
+                    stats_html = _build_single_stats_html(our_emb, our_stats)
+
             else:
-                # Compute vis-network data for embedding.
-                g_pos = topology_layout(g_graph, topology_name=g_topo_name, scale=800.0)
-                emb_nodes_json, emb_edges_json = embedding_vis_json(
-                    g_graph, g_pos, embedding,
+                # Compare mode: run minorminer too.
+                mm_raw = minorminer.find_embedding(h_graph, g_graph, random_seed=seed)
+                mm_emb = (
+                    {node: set(chain) for node, chain in mm_raw.items()}
+                    if mm_raw else None
                 )
 
-                # Chain stats.
-                sizes = chain_sizes(embedding)
-                stats = summarise(sizes)
-                total_size = int(stats["total"])
-                h_nodes_list = list(embedding.keys())
+                our_ok = our_emb is not None
+                mm_ok = mm_emb is not None
 
-                result_html = (
-                    f'<div class="success-banner">Embedding found: {total_size} total '
-                    f'chain nodes across {len(h_nodes_list)} chains.</div>'
-                )
+                if not our_ok and not mm_ok:
+                    result_html = (
+                        '<div class="error-banner">Both topoalloc and minorminer '
+                        'failed to find an embedding.</div>'
+                    )
+                else:
+                    our_stats = summarise(chain_sizes(our_emb)) if our_ok else {}
+                    mm_stats = summarise(chain_sizes(mm_emb)) if mm_ok else {}
 
-                # Build stats table.
-                stats_rows = ""
-                for idx, h_node in enumerate(h_nodes_list):
-                    chain = embedding[h_node]
-                    color = PALETTE[idx % len(PALETTE)]
-                    chain_str = ", ".join(str(node) for node in sorted(chain, key=str))
-                    stats_rows += (
-                        f'<tr>'
-                        f'<td><span class="color-dot" style="background:{color}"></span>{h_node}</td>'
-                        f'<td>{len(chain)}</td>'
-                        f'<td>{{{chain_str}}}</td>'
-                        f'</tr>'
+                    result_html = _build_compare_result_banner(
+                        our_ok, mm_ok, our_stats, mm_stats,
                     )
 
-                stats_html = f"""
-                <div class="panel">
-                  <h2>Chain Statistics</h2>
-                  <table class="stats-table">
-                    <tr><th>H node</th><th>Chain size</th><th>Chain nodes</th></tr>
-                    {stats_rows}
-                  </table>
-                  <div class="aggregate">
-                    Total: {int(stats['total'])} &nbsp;
-                    Min: {int(stats['min'])} &nbsp;
-                    Max: {int(stats['max'])} &nbsp;
-                    Mean: {stats['mean']:.2f} &nbsp;
-                    Stdev: {stats['stdev']:.2f}
-                  </div>
-                </div>"""
+                    # Build vis-network JSON for whichever succeeded.
+                    our_nodes = our_edges = mm_nodes = mm_edges = "[]"
+                    if our_ok:
+                        our_nodes, our_edges = embedding_vis_json(
+                            g_graph, g_pos, our_emb,
+                        )
+                    if mm_ok:
+                        mm_nodes, mm_edges = embedding_vis_json(
+                            g_graph, g_pos, mm_emb,
+                        )
+
+                    embedding_panels_html = _compare_embedding_panels(g_desc, g_meta)
+                    embedding_scripts = (
+                        f"renderGraph('emb-ours', {our_nodes}, {our_edges}, true);\n"
+                        f"renderGraph('emb-mm', {mm_nodes}, {mm_edges}, true);"
+                    )
+                    stats_html = _build_compare_stats_html(
+                        our_emb, mm_emb, our_stats, mm_stats,
+                    )
 
     # --- Assemble page ---
     page = HTML
@@ -557,19 +552,226 @@ def index() -> Response:
         "__family_data_json__": json.dumps(family_data),
         "__h_desc__": h_desc if h_desc else "none",
         "__h_meta__": h_meta,
-        "__g_desc__": g_desc if g_desc else "none",
-        "__g_meta__": g_meta,
         "__h_nodes_json__": h_nodes_json,
         "__h_edges_json__": h_edges_json,
-        "__emb_nodes_json__": emb_nodes_json,
-        "__emb_edges_json__": emb_edges_json,
         "__result_html__": result_html,
+        "__embedding_panels_html__": embedding_panels_html,
+        "__embedding_scripts__": embedding_scripts,
         "__stats_html__": stats_html,
     }
     for placeholder, value in replacements.items():
         page = page.replace(placeholder, value)
 
     return Response(page, mimetype="text/html")
+
+
+# ---------------------------------------------------------------------------
+# HTML builder helpers
+# ---------------------------------------------------------------------------
+
+
+def _validate_embed_inputs(
+    h_graph: nx.Graph | None,
+    g_graph: nx.Graph | None,
+    h_desc: str,
+) -> str | None:
+    """Return an error message string, or None if inputs are valid."""
+    if h_graph is None:
+        return h_desc or "No source graph selected."
+    if g_graph is None:
+        return "No target topology."
+    if len(h_graph) == 0:
+        return "Source graph is empty."
+    if len(h_graph) > len(g_graph):
+        return (
+            f"Source graph has more nodes ({len(h_graph)}) than target "
+            f"topology ({len(g_graph)}) -- embedding is impossible."
+        )
+    return None
+
+
+def _single_embedding_panel(g_desc: str, g_meta: str) -> str:
+    """HTML for a single embedding panel (Run Embedding mode)."""
+    return (
+        f'<div class="panel">'
+        f'<h2>Embedding — {g_desc}</h2>'
+        f'<div class="meta">{g_meta}</div>'
+        f'<div id="embedding-graph" class="graph-box"></div>'
+        f'<div id="embedding-graph-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;"></div>'
+        f'</div>'
+    )
+
+
+def _compare_embedding_panels(g_desc: str, g_meta: str) -> str:
+    """HTML for side-by-side embedding panels (Compare mode)."""
+    return (
+        f'<div class="graphs-row">'
+        f'<div class="panel">'
+        f'<h2 style="color:#1565c0;">topoalloc — {g_desc}</h2>'
+        f'<div class="meta">{g_meta}</div>'
+        f'<div id="emb-ours" class="graph-box"></div>'
+        f'<div id="emb-ours-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;"></div>'
+        f'</div>'
+        f'<div class="panel">'
+        f'<h2 style="color:#e65100;">minorminer — {g_desc}</h2>'
+        f'<div class="meta">{g_meta}</div>'
+        f'<div id="emb-mm" class="graph-box"></div>'
+        f'<div id="emb-mm-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;"></div>'
+        f'</div>'
+        f'</div>'
+    )
+
+
+def _build_single_stats_html(
+    embedding: dict,
+    stats: dict[str, float],
+) -> str:
+    """Build chain statistics HTML for a single embedding."""
+    rows = ""
+    for idx, h_node in enumerate(embedding):
+        chain = embedding[h_node]
+        color = PALETTE[idx % len(PALETTE)]
+        chain_str = ", ".join(str(node) for node in sorted(chain, key=str))
+        rows += (
+            f'<tr>'
+            f'<td><span class="color-dot" style="background:{color}"></span>{h_node}</td>'
+            f'<td>{len(chain)}</td>'
+            f'<td>{{{chain_str}}}</td>'
+            f'</tr>'
+        )
+    return (
+        f'<div class="panel"><h2>Chain Statistics</h2>'
+        f'<table class="stats-table">'
+        f'<tr><th>H node</th><th>Chain size</th><th>Chain nodes</th></tr>'
+        f'{rows}</table>'
+        f'<div class="aggregate">'
+        f'Total: {int(stats["total"])} &nbsp; '
+        f'Min: {int(stats["min"])} &nbsp; '
+        f'Max: {int(stats["max"])} &nbsp; '
+        f'Mean: {stats["mean"]:.2f} &nbsp; '
+        f'Stdev: {stats["stdev"]:.2f}'
+        f'</div></div>'
+    )
+
+
+def _color_ratio(ratio: float) -> str:
+    """Return a colored HTML span for a ratio value."""
+    if ratio <= 1.0:
+        color = "#2e7d32"  # green
+    elif ratio <= 1.2:
+        color = "#e65100"  # orange
+    else:
+        color = "#c62828"  # red
+    return f'<span style="color:{color};font-weight:bold;">{ratio:.3f}</span>'
+
+
+def _build_compare_result_banner(
+    our_ok: bool,
+    mm_ok: bool,
+    our_stats: dict[str, float],
+    mm_stats: dict[str, float],
+) -> str:
+    """Build the result banner for compare mode."""
+    if our_ok and mm_ok:
+        our_total = int(our_stats["total"])
+        mm_total = int(mm_stats["total"])
+        if our_total < mm_total:
+            verdict = "topoalloc wins"
+            color = "#2e7d32"
+        elif mm_total < our_total:
+            verdict = "minorminer wins"
+            color = "#e65100"
+        else:
+            verdict = "tie"
+            color = "#555"
+        return (
+            f'<div class="success-banner" style="border-color:{color};color:{color};">'
+            f'Both succeeded -- <b>{verdict}</b> '
+            f'(topoalloc: {our_total}, minorminer: {mm_total} total chain nodes)</div>'
+        )
+    if our_ok and not mm_ok:
+        return (
+            '<div class="success-banner">topoalloc succeeded, '
+            'minorminer failed to find an embedding.</div>'
+        )
+    # mm_ok and not our_ok
+    return (
+        '<div class="error-banner" style="border-color:#e65100;color:#e65100;">'
+        'topoalloc failed, minorminer succeeded.</div>'
+    )
+
+
+def _build_compare_stats_html(
+    our_emb: dict | None,
+    mm_emb: dict | None,
+    our_stats: dict[str, float],
+    mm_stats: dict[str, float],
+) -> str:
+    """Build side-by-side chain statistics HTML for compare mode."""
+    # Per-node comparison table.
+    h_nodes = list((our_emb or mm_emb).keys())
+    rows = ""
+    for idx, h_node in enumerate(h_nodes):
+        color = PALETTE[idx % len(PALETTE)]
+        if our_emb and h_node in our_emb:
+            our_chain = our_emb[h_node]
+            our_size = str(len(our_chain))
+            our_nodes = "{" + ", ".join(str(n) for n in sorted(our_chain, key=str)) + "}"
+        else:
+            our_size = "—"
+            our_nodes = "—"
+        if mm_emb and h_node in mm_emb:
+            mm_chain = mm_emb[h_node]
+            mm_size = str(len(mm_chain))
+            mm_nodes = "{" + ", ".join(str(n) for n in sorted(mm_chain, key=str)) + "}"
+        else:
+            mm_size = "—"
+            mm_nodes = "—"
+        rows += (
+            f'<tr>'
+            f'<td><span class="color-dot" style="background:{color}"></span>{h_node}</td>'
+            f'<td style="text-align:right">{our_size}</td>'
+            f'<td style="font-size:11px">{our_nodes}</td>'
+            f'<td style="text-align:right">{mm_size}</td>'
+            f'<td style="font-size:11px">{mm_nodes}</td>'
+            f'</tr>'
+        )
+
+    # Aggregate comparison.
+    agg_rows = ""
+    for key in ("total", "min", "max", "mean", "stdev"):
+        our_val = f'{our_stats[key]:.2f}' if our_stats else "—"
+        mm_val = f'{mm_stats[key]:.2f}' if mm_stats else "—"
+        ratio_str = ""
+        if our_stats and mm_stats and mm_stats[key] > 0:
+            ratio = our_stats[key] / mm_stats[key]
+            ratio_str = _color_ratio(ratio)
+        agg_rows += (
+            f'<tr>'
+            f'<td style="font-weight:bold">{key}</td>'
+            f'<td style="text-align:right">{our_val}</td>'
+            f'<td style="text-align:right">{mm_val}</td>'
+            f'<td style="text-align:right">{ratio_str}</td>'
+            f'</tr>'
+        )
+
+    return (
+        f'<div class="panel"><h2>Chain Statistics — Comparison</h2>'
+        f'<table class="stats-table">'
+        f'<tr><th>H node</th>'
+        f'<th style="text-align:right;color:#1565c0;">size</th>'
+        f'<th style="color:#1565c0;">topoalloc chain</th>'
+        f'<th style="text-align:right;color:#e65100;">size</th>'
+        f'<th style="color:#e65100;">minorminer chain</th></tr>'
+        f'{rows}</table>'
+        f'<table class="stats-table" style="margin-top:12px;">'
+        f'<tr><th>Metric</th>'
+        f'<th style="text-align:right;color:#1565c0;">topoalloc</th>'
+        f'<th style="text-align:right;color:#e65100;">minorminer</th>'
+        f'<th style="text-align:right">ratio</th></tr>'
+        f'{agg_rows}</table>'
+        f'</div>'
+    )
 
 
 # ---------------------------------------------------------------------------
