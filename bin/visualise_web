@@ -158,6 +158,7 @@ HTML = """<!DOCTYPE html>
     .color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
     .error-banner { background: #fce4ec; border: 1px solid #c62828; border-radius: 4px; padding: 12px; color: #c62828; font-size: 12px; }
     .success-banner { background: #e8f5e9; border: 1px solid #2e7d32; border-radius: 4px; padding: 12px; color: #2e7d32; font-size: 12px; }
+    .node-info { font-size: 11px; color: #333; padding: 6px 8px; margin-top: 6px; background: #f5f5f5; border-radius: 4px; min-height: 18px; }
     .aggregate { font-size: 12px; margin-top: 8px; padding: 8px; background: #f5f5f5; border-radius: 4px; }
   </style>
 </head>
@@ -279,6 +280,7 @@ HTML = """<!DOCTYPE html>
     <h2>Source Graph H — __h_desc__</h2>
     <div class="meta">__h_meta__</div>
     <div id="source-graph" class="graph-box"></div>
+    <div id="source-graph-info" class="node-info">Click a node to see details.</div>
   </div>
 
   <!-- Result / Error -->
@@ -294,21 +296,34 @@ HTML = """<!DOCTYPE html>
   __stats_html__
 
   <script>
-    var opts = { edges: { smooth: false }, physics: { enabled: false }, nodes: { font: { size: 14, bold: true, color: '#ffffff' } } };
+    var opts = { edges: { smooth: false }, physics: { enabled: false }, nodes: { font: { size: 14, color: '#ffffff' } } };
     var legend_html = '<span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:3px;background:#e6194b;vertical-align:middle;margin-right:4px;"></span> intra-chain</span><span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:2px;border-top:2px dashed #666;vertical-align:middle;margin-right:4px;"></span> inter-chain</span><span><span style="display:inline-block;width:20px;height:1px;background:#eee;vertical-align:middle;margin-right:4px;"></span> unused</span>';
 
     function renderGraph(containerId, nodesData, edgesData, showLegend) {
       if (nodesData.length === 0) return;
       var container = document.getElementById(containerId);
+      var ds = new vis.DataSet(nodesData);
       var net = new vis.Network(
         container,
-        { nodes: new vis.DataSet(nodesData), edges: new vis.DataSet(edgesData) },
+        { nodes: ds, edges: new vis.DataSet(edgesData) },
         opts
       );
       net.fit({ padding: 30 });
       if (showLegend) {
         var legendEl = document.getElementById(containerId + '-legend');
         if (legendEl) { legendEl.innerHTML = legend_html; legendEl.style.display = ''; }
+      }
+      // Click on node shows details in info div below the graph.
+      var infoEl = document.getElementById(containerId + '-info');
+      if (infoEl) {
+        net.on('click', function(params) {
+          if (params.nodes.length > 0) {
+            var node = ds.get(params.nodes[0]);
+            infoEl.innerHTML = node.info || ('Node ' + node.id);
+          } else {
+            infoEl.innerHTML = 'Click a node to see details.';
+          }
+        });
       }
     }
 
@@ -422,20 +437,10 @@ def index() -> Response:
     else:
         g_meta = g_desc
 
-    # --- Source graph vis-network data ---
-    h_nodes_json = "[]"
-    h_edges_json = "[]"
-    h_pos = None
-    if h_graph is not None and len(h_graph) > 0:
-        h_family = family_val if source == "family" else None
-        h_pos = topology_layout(h_graph, topology_name=None, graph_family=h_family, scale=250.0)
-        # Uniform color on load, per-node colors after embedding/compare.
-        use_uniform = action not in ("embed", "compare")
-        h_nodes_json, h_edges_json = source_graph_vis_json(
-            h_graph, h_pos, uniform_color="#4363d8" if use_uniform else None,
-        )
-
     # --- Embedding ---
+    # Source graph rendering is done after embedding so click details can
+    # include chain info when available.
+    our_emb_for_click_info: dict | None = None
     result_html = '<div class="meta">Click "Load Graph" to preview, "Run Embedding" to embed, or "Compare" to compare with minorminer.</div>'
     embedding_panels_html = ""
     embedding_scripts = ""
@@ -479,6 +484,7 @@ def index() -> Response:
                         f"renderGraph('embedding-graph', {emb_nodes}, {emb_edges}, true);"
                     )
                     stats_html = _build_single_stats_html(our_emb, our_stats)
+                    our_emb_for_click_info = our_emb
 
             else:
                 # Compare mode: run minorminer too.
@@ -523,6 +529,20 @@ def index() -> Response:
                     stats_html = _build_compare_stats_html(
                         our_emb, mm_emb, our_stats, mm_stats,
                     )
+                    our_emb_for_click_info = our_emb
+
+    # --- Source graph vis-network data ---
+    h_nodes_json = "[]"
+    h_edges_json = "[]"
+    if h_graph is not None and len(h_graph) > 0:
+        h_family = family_val if source == "family" else None
+        h_pos = topology_layout(h_graph, topology_name=None, graph_family=h_family, scale=250.0)
+        use_uniform = action not in ("embed", "compare")
+        h_nodes_json, h_edges_json = source_graph_vis_json(
+            h_graph, h_pos,
+            uniform_color="#4363d8" if use_uniform else None,
+            embedding=our_emb_for_click_info,
+        )
 
     # --- Assemble page ---
     page = HTML
@@ -599,6 +619,7 @@ def _single_embedding_panel(g_desc: str, g_meta: str) -> str:
         f'<div class="meta">{g_meta}</div>'
         f'<div id="embedding-graph" class="graph-box"></div>'
         f'<div id="embedding-graph-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;"></div>'
+        f'<div id="embedding-graph-info" class="node-info">Click a node to see details.</div>'
         f'</div>'
     )
 
@@ -612,12 +633,14 @@ def _compare_embedding_panels(g_desc: str, g_meta: str) -> str:
         f'<div class="meta">{g_meta}</div>'
         f'<div id="emb-ours" class="graph-box"></div>'
         f'<div id="emb-ours-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;"></div>'
+        f'<div id="emb-ours-info" class="node-info">Click a node to see details.</div>'
         f'</div>'
         f'<div class="panel">'
         f'<h2 style="color:#e65100;">minorminer — {g_desc}</h2>'
         f'<div class="meta">{g_meta}</div>'
         f'<div id="emb-mm" class="graph-box"></div>'
         f'<div id="emb-mm-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;"></div>'
+        f'<div id="emb-mm-info" class="node-info">Click a node to see details.</div>'
         f'</div>'
         f'</div>'
     )

@@ -28,12 +28,16 @@ def source_graph_vis_json(
     positions: dict[Any, tuple[float, float]],
     palette: list[str] | None = None,
     uniform_color: str | None = None,
+    embedding: dict[Any, set[Any]] | None = None,
 ) -> tuple[str, str]:
     """Build vis-network JSON for the source graph H.
 
     When *uniform_color* is set, all nodes use that color (used for the
     "Load Graph" preview).  When None, each node gets a color from the
     palette to match its chain in the embedding panel.
+
+    When *embedding* is provided, click details include chain size and
+    chain qubits for each node.
     """
     colors = palette or PALETTE
     h_nodes = list(graph.nodes())
@@ -44,9 +48,16 @@ def source_graph_vis_json(
             continue
         pos_x, pos_y = positions[node]
         node_color = uniform_color if uniform_color else colors[idx % len(colors)]
+        degree = graph.degree(node)
+        info = f"<b>H node {node}</b> &nbsp; Degree: {degree}"
+        if embedding and node in embedding:
+            chain = embedding[node]
+            chain_str = ", ".join(str(qubit) for qubit in sorted(chain, key=str))
+            info += f" &nbsp; Chain size: <b>{len(chain)}</b> &nbsp; Chain: {{{chain_str}}}"
         nodes.append({
             "id": _node_id(node),
             "label": str(node),
+            "info": info,
             "x": pos_x,
             "y": pos_y,
             "color": node_color,
@@ -117,6 +128,14 @@ def embedding_vis_json(
 
     used_nodes = set(g_to_h)
 
+    # Pre-compute chain info for click details.
+    chain_members: dict[Any, str] = {}
+    chain_len: dict[Any, int] = {}
+    for h_node in h_nodes:
+        chain = embedding[h_node]
+        chain_len[h_node] = len(chain)
+        chain_members[h_node] = ", ".join(str(qubit) for qubit in sorted(chain, key=str))
+
     # Build nodes -- all qubits in the topology.
     nodes = []
     for g_node in sorted(graph.nodes(), key=str):
@@ -124,21 +143,30 @@ def embedding_vis_json(
             continue
         pos_x, pos_y = positions[g_node]
         if g_node in used_nodes:
+            h_node = g_to_h[g_node]
+            info = (
+                f"<b>Qubit {g_node}</b> &nbsp; "
+                f"H node: <b>{h_node}</b> &nbsp; "
+                f"Chain size: <b>{chain_len[h_node]}</b> &nbsp; "
+                f"Chain: {{{chain_members[h_node]}}}"
+            )
             nodes.append({
                 "id": _node_id(g_node),
                 "label": str(g_node),
+                "info": info,
                 "x": pos_x,
                 "y": pos_y,
                 "color": g_to_color[g_node],
                 "shape": "box",
                 "size": 12,
-                "font": {"color": "#ffffff", "size": 12, "bold": True},
+                "font": {"color": "#ffffff", "size": 12},
                 "physics": False,
             })
         else:
             nodes.append({
                 "id": _node_id(g_node),
                 "label": str(g_node),
+                "info": f"<b>Qubit {g_node}</b> &nbsp; Unused",
                 "x": pos_x,
                 "y": pos_y,
                 "color": "#e0e0e0",
