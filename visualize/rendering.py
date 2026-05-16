@@ -23,48 +23,6 @@ PALETTE = [
 ]
 
 
-def vis_data_json(
-    positions: dict[Any, tuple[float, float]],
-    color: str | None = None,
-    node_colors: dict[Any, str] | None = None,
-    node_shape: str = "dot",
-) -> tuple[str, str]:
-    """Convert node positions to vis-network JSON arrays.
-
-    Parameters
-    ----------
-    positions : dict
-        Mapping of node -> (x, y) from a layout function.
-    color : str or None
-        Uniform color for all nodes. Overridden by *node_colors*.
-    node_colors : dict or None
-        Per-node color mapping. Takes precedence over *color*.
-    node_shape : str
-        Vis-network node shape (``"dot"``, ``"square"``, etc.).
-
-    Returns
-    -------
-    (nodes_json, edges_json)
-        JSON strings for vis-network DataSet constructors.
-    """
-    nodes = []
-    for node, (pos_x, pos_y) in positions.items():
-        entry: dict[str, Any] = {
-            "id": _node_id(node),
-            "label": str(node),
-            "x": pos_x,
-            "y": pos_y,
-            "shape": node_shape,
-            "physics": False,
-        }
-        if node_colors and node in node_colors:
-            entry["color"] = node_colors[node]
-        elif color:
-            entry["color"] = color
-        nodes.append(entry)
-    return json.dumps(nodes), "[]"
-
-
 def source_graph_vis_json(
     graph: Any,
     positions: dict[Any, tuple[float, float]],
