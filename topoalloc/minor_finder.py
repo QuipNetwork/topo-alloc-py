@@ -56,6 +56,11 @@ def embed(
         Optimisation phase patience -- maximum number of consecutive passes
         that fail to reduce total chain size before accepting the current
         embedding.
+    on_pass : callable or None
+        Optional callback invoked after each Gauss-Seidel pass with a dict
+        containing attempt, iteration, phase, max_overlap, total_size,
+        valid, improved, and a deep copy of phi.  Used by the visualizer
+        to capture intermediate states.
 
     Returns
     -------
@@ -238,6 +243,11 @@ def _refine(
     *Optimisation phase* -- once ``max_overlap <= 1``: continue running passes
     to shrink chain sizes; stop when ``total_size`` fails to improve for
     ``chainlength_patience`` consecutive passes.
+
+    When *on_pass* is provided, it is called after each pass (and once
+    before the first pass with ``iteration=-1, phase="init"``) with a
+    snapshot dict.  *attempt* is passed through to the snapshot so the
+    caller can distinguish attempts.
 
     Returns the embedding on success, or ``None`` if the conflict phase gets
     stuck before achieving validity.

@@ -377,13 +377,15 @@ HTML = """<!DOCTYPE html>
 
         var pass_label = step.iteration < 0 ? 'Initial state' : 'Pass ' + (step.iteration + 1);
 
-        // Compute deltas from previous pass.
+        // Compute deltas from previous pass (only within the same attempt).
         var overlap_delta = '';
         var size_delta = '';
         if (stepIndex > 0) {
           var prev = stepSteps[stepIndex - 1];
-          overlap_delta = formatDelta(step.max_overlap, prev.max_overlap);
-          size_delta = formatDelta(step.total_size, prev.total_size);
+          if (prev.attempt === step.attempt) {
+            overlap_delta = formatDelta(step.max_overlap, prev.max_overlap);
+            size_delta = formatDelta(step.total_size, prev.total_size);
+          }
         }
 
         meta.innerHTML = 'Attempt ' + (step.attempt + 1)
@@ -713,8 +715,6 @@ def _build_steps_json(
             "phase": snap["phase"],
             "max_overlap": snap["max_overlap"],
             "total_size": snap["total_size"],
-            "valid": snap["valid"],
-            "improved": snap["improved"],
             "nodes": json.loads(nodes_json),
             "edges": json.loads(edges_json),
         })
