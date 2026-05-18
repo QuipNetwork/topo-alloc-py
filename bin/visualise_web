@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Interactive web visualizer for minor embeddings.
+
+Usage::
+
+    uv run bin/visualise_web
+    Then open http://localhost:5001/
+
+URL Parameters (all optional)::
+
+    source=family&family=complete&param1=5
+    source=edges&edges=0-1,1-2,2-0
+    source=random&rand_n=12&rand_m=18
+    topology=chimera&topo_size=3
+    tries=10&seed=42
+    action=embed
+"""
+
+import json
+import random
+
+import click
+import networkx as nx
+from flask import Flask, Response, request
+
+from topoalloc import embed
+from utils import (
+    GRAPH_FAMILIES,
+    build_source,
+    build_topology,
+    chain_sizes,
+    random_ba_graph,
+    random_connected_er_graph,
+    summarise,
+)
+from utils.layout import topology_layout
+from visualize import PALETTE, embedding_vis_json, source_graph_vis_json
+
+app = Flask(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Graph parsing from request args
+# ---------------------------------------------------------------------------
+
+
+def parse_source_graph(args: dict) -> tuple[nx.Graph | None, str]:
+    """Parse URL parameters into a (source graph, description) tuple."""
+    source = args.get("source", "")
+
+    if source == "family":
+        family = args.get("family", "")
+        if not family or family not in GRAPH_FAMILIES:
+            return None, "Select a graph family."
+        param1 = int(args.get("param1", 5))
+        param2 = int(args.get("param2", 0))
+        try:
+            graph, desc = build_source(family, param1, param2)
+            return graph, desc
+        except (ValueError, nx.NetworkXError) as err:
+            return None, f"Invalid graph parameters: {err}"
+
+    if source == "edges":
+        edges_str = args.get("edges", "").strip()
+        if not edges_str:
+            return None, "Enter an edge list (e.g. 0-1,1-2,2-0)."
+        try:
+            graph = nx.Graph()
+            for part in edges_str.split(","):
+                node_a, node_b = part.strip().split("-")
+                graph.add_edge(int(node_a), int(node_b))
+            return graph, f"Custom ({graph.number_of_edges()} edges)"
+        except (ValueError, IndexError):
+            return None, "Invalid edge list -- expected format: 0-1,1-2,2-0"
+
+    if source == "random":
+        rand_type = args.get("rand_type", "erdos_renyi")
+        rand_n = int(args.get("rand_n", 12))
+        rand_connected = args.get("rand_connected", "0") == "1"
+        # Use a fresh random seed each time so Load Graph produces a new graph.
+        seed = random.randint(0, 2**31)
+
+        if rand_n < 1:
+            return None, "Need at least 1 node."
+
+        try:
+            if rand_type == "barabasi_albert":
+                edges_per_node = int(args.get("rand_p2", 2))
+                graph = random_ba_graph(rand_n, edges_per_node, seed=seed)
+                return graph, f"BA({rand_n}, m={edges_per_node})"
+
+            # Erdos-Renyi (default).
+            edge_prob = float(args.get("rand_p2", 0.4))
+            if rand_connected:
+                graph = random_connected_er_graph(rand_n, edge_prob, seed=seed)
+                return graph, f"ER({rand_n}, p={edge_prob:.2f}, connected)"
+            graph = nx.gnp_random_graph(rand_n, edge_prob, seed=seed)
+            return graph, f"ER({rand_n}, p={edge_prob:.2f})"
+        except (ValueError, RuntimeError) as err:
+            return None, f"Invalid random graph parameters: {err}"
+
+    return None, ""
+
+
+def parse_topology(args: dict) -> tuple[nx.Graph | None, str, str]:
+    """Parse topology from URL parameters.
+
+    Returns (graph, description, topology_name).
+    """
+    topo_name = args.get("topology", "chimera")
+    topo_size = int(args.get("topo_size", 3))
+    try:
+        graph = build_topology(topo_name, topo_size)
+        desc = f"{topo_name}({topo_size})"
+        return graph, desc, topo_name
+    except (ValueError, nx.NetworkXError) as err:
+        return None, f"Invalid topology: {err}", topo_name
+
+
+# ---------------------------------------------------------------------------
+# HTML template
+# ---------------------------------------------------------------------------
+
+HTML = """<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>topo-alloc Embedding Visualizer</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.2/dist/vis-network.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: 'SF Mono', 'Menlo', 'Consolas', monospace; margin: 0; padding: 16px; background: #fafafa; }
+    h2 { font-size: 14px; margin: 0 0 8px 0; color: #333; }
+    .panel { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 12px; margin-bottom: 16px; }
+    .graphs-row { display: flex; gap: 16px; margin-bottom: 16px; }
+    .graphs-row > .panel { flex: 1; }
+    .graph-box { height: 500px; border: 1px solid #eee; border-radius: 4px; }
+    .meta { font-size: 11px; color: #555; line-height: 1.6; }
+    .ctrl-grid { display: flex; gap: 32px; }
+    .ctrl-group { display: flex; flex-direction: column; gap: 6px; }
+    .ctrl-label { font-size: 11px; font-weight: bold; color: #888; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px; }
+    .ctrl-radio { font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 4px; }
+    .ctrl-radio input[type="radio"] { margin: 0; }
+    .ctrl-indent { margin-left: 20px; font-size: 12px; }
+    .ctrl-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+    input[type=number] { font-family: inherit; padding: 3px 6px; width: 60px; border: 1px solid #ccc; border-radius: 3px; }
+    input[type=text] { font-family: inherit; padding: 3px 6px; border: 1px solid #ccc; border-radius: 3px; }
+    select { font-family: inherit; padding: 3px 6px; border: 1px solid #ccc; border-radius: 3px; }
+    .run-btn { font-family: inherit; padding: 6px 20px; border-radius: 4px; font-weight: bold; font-size: 12px; cursor: pointer; border: none; color: #fff; }
+    .run-btn:hover { opacity: 0.9; }
+    input:disabled, select:disabled { opacity: 0.4; }
+    .stats-table { border-collapse: collapse; font-size: 12px; width: 100%; }
+    .stats-table th { background: #f5f5f5; text-align: left; padding: 5px 10px; border-bottom: 2px solid #ddd; }
+    .stats-table td { padding: 4px 10px; border-bottom: 1px solid #f0f0f0; }
+    .stats-table tr:hover { background: #fafafa; }
+    .color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+    .error-banner { background: #fce4ec; border: 1px solid #c62828; border-radius: 4px; padding: 12px; color: #c62828; font-size: 12px; }
+    .success-banner { background: #e8f5e9; border: 1px solid #2e7d32; border-radius: 4px; padding: 12px; color: #2e7d32; font-size: 12px; }
+    .aggregate { font-size: 12px; margin-top: 8px; padding: 8px; background: #f5f5f5; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <!-- Control Panel -->
+  <div class="panel">
+    <h2>Control Panel</h2>
+    <form method="get" action="/" id="ctrl-form">
+      <div class="ctrl-grid">
+        <div class="ctrl-group">
+          <div class="ctrl-label">Source Graph</div>
+          <label class="ctrl-radio"><input type="radio" name="source" value="family" __family_checked__> Graph family</label>
+          <div class="ctrl-indent">
+            <select name="family" id="family-select" __family_disabled__>__family_options__</select>
+            <span id="param1-wrap"><span id="param1-label">__param1_label__</span>=<input type="number" name="param1" value="__param1_val__" min="1" style="width:60px" __family_disabled__></span>
+            <span id="param2-wrap" style="display:none"><span id="param2-label">__param2_label__</span>=<input type="number" name="param2" value="__param2_val__" min="0" style="width:60px" __family_disabled__></span>
+          </div>
+          <label class="ctrl-radio"><input type="radio" name="source" value="edges" __edges_checked__> Edge list</label>
+          <div class="ctrl-indent"><input type="text" name="edges" value="__edges_val__" placeholder="0-1,1-2,2-3,3-0" style="width:260px" __edges_disabled__></div>
+          <label class="ctrl-radio"><input type="radio" name="source" value="random" __random_checked__> Random graph</label>
+          <div class="ctrl-indent">
+            <select name="rand_type" id="rand-type-select" __random_disabled__>__rand_type_options__</select>
+            <label style="margin-left:8px;font-size:11px"><input type="checkbox" name="rand_connected" value="1" __rand_connected_checked__ __random_disabled__> connected only</label>
+            <div style="margin-top:4px">
+              nodes=<input type="number" name="rand_n" value="__rand_n_val__" min="1" max="200" style="width:55px" __random_disabled__>
+              <span id="rand-p2-wrap"><span id="rand-p2-label">__rand_p2_label__</span>=<input type="number" name="rand_p2" value="__rand_p2_val__" min="0" style="width:55px" step="__rand_p2_step__" __random_disabled__></span>
+              <span id="rand-max-hint" style="color:#999;font-size:11px">__rand_max_hint__</span>
+            </div>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <div class="ctrl-label">Target Topology</div>
+          <div class="ctrl-row">
+            <select name="topology">__topo_options__</select>
+            size=<input type="number" name="topo_size" value="__topo_size_val__" min="1" style="width:55px">
+          </div>
+          <div class="ctrl-label" style="margin-top:12px">Settings</div>
+          <div class="ctrl-row">tries=<input type="number" name="tries" value="__tries_val__" min="1" style="width:55px"></div>
+          <div class="ctrl-row">seed=<input type="number" name="seed" value="__seed_val__" style="width:70px"></div>
+          <div class="ctrl-row" style="margin-top:12px;">
+            <button type="submit" name="action" value="load" class="run-btn" style="background:#555;">Load Graph</button>
+            <button type="submit" name="action" value="embed" class="run-btn" style="background:#1565c0;">Run Embedding</button>
+          </div>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <script>
+    // Enable/disable inputs based on source radio selection.
+    (function() {
+      var form = document.getElementById('ctrl-form');
+      var radios = form.querySelectorAll('input[name="source"]');
+      function update() {
+        var sel = form.querySelector('input[name="source"]:checked').value;
+        form.querySelector('select[name="family"]').disabled = (sel !== 'family');
+        form.querySelector('input[name="param1"]').disabled = (sel !== 'family');
+        form.querySelector('input[name="param2"]').disabled = (sel !== 'family');
+        form.querySelector('input[name="edges"]').disabled = (sel !== 'edges');
+        form.querySelector('input[name="rand_n"]').disabled = (sel !== 'random');
+        form.querySelector('input[name="rand_p2"]').disabled = (sel !== 'random');
+        form.querySelector('select[name="rand_type"]').disabled = (sel !== 'random');
+        form.querySelector('input[name="rand_connected"]').disabled = (sel !== 'random');
+        if (sel === 'family') updateFamily();
+        if (sel === 'random') updateRandom();
+      }
+      radios.forEach(function(r) { r.addEventListener('change', update); });
+
+      // Show/hide param2 based on selected family.
+      var familyData = __family_data_json__;
+      var fsel = document.getElementById('family-select');
+      function updateFamily() {
+        var info = familyData[fsel.value];
+        if (!info) return;
+        document.getElementById('param2-wrap').style.display = info.needs_param2 ? '' : 'none';
+        document.getElementById('param1-label').textContent = info.param1_label;
+        document.getElementById('param2-label').textContent = info.param2_label || 'param2';
+      }
+      fsel.addEventListener('change', updateFamily);
+
+      // Random graph type switching and param hints.
+      var randTypeSelect = document.getElementById('rand-type-select');
+      var randN = form.querySelector('input[name="rand_n"]');
+      var randP2 = form.querySelector('input[name="rand_p2"]');
+      var randHint = document.getElementById('rand-max-hint');
+      var randP2Label = document.getElementById('rand-p2-label');
+
+      var randConnected = form.querySelector('input[name="rand_connected"]');
+      var randTypeInfo = {
+        'erdos_renyi': { p2_label: 'edge prob', step: '0.05', always_connected: false, hint_fn: function(n) { return n > 0 ? '(0.0 - 1.0)' : ''; } },
+        'barabasi_albert': { p2_label: 'edges/node', step: '1', always_connected: true, hint_fn: function(n) { return n > 1 ? '(1 - ' + (n-1) + ')' : ''; } }
+      };
+
+      function updateRandom() {
+        var rtype = randTypeSelect.value;
+        var info = randTypeInfo[rtype];
+        if (!info) return;
+        randP2Label.textContent = info.p2_label;
+        randP2.step = info.step;
+        var node_count = parseInt(randN.value) || 0;
+        randHint.textContent = info.hint_fn(node_count);
+        // BA is always connected -- disable the checkbox.
+        randConnected.disabled = info.always_connected;
+        if (info.always_connected) randConnected.checked = false;
+      }
+      randTypeSelect.addEventListener('change', updateRandom);
+      randN.addEventListener('input', updateRandom);
+
+      // Initial state -- must run after all vars and functions are defined.
+      update();
+      updateFamily();
+      updateRandom();
+    })();
+  </script>
+
+  <!-- Graphs Row -->
+  <div class="graphs-row">
+    <div class="panel">
+      <h2>Source Graph H — __h_desc__</h2>
+      <div class="meta">__h_meta__</div>
+      <div id="source-graph" class="graph-box"></div>
+    </div>
+    <div class="panel">
+      <h2>Embedding Result — __g_desc__</h2>
+      <div class="meta">__g_meta__</div>
+      <div id="embedding-graph" class="graph-box"></div>
+      <div id="embedding-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;">
+        <span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:3px;background:#e6194b;vertical-align:middle;margin-right:4px;"></span> intra-chain coupler</span>
+        <span style="margin-right:14px;"><span style="display:inline-block;width:20px;height:2px;border-top:2px dashed #666;vertical-align:middle;margin-right:4px;"></span> inter-chain coupler</span>
+        <span><span style="display:inline-block;width:20px;height:1px;background:#eee;vertical-align:middle;margin-right:4px;"></span> unused coupler</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Result / Error -->
+  <div class="panel">
+    <h2>Result</h2>
+    <div id="result-container">__result_html__</div>
+  </div>
+
+  <!-- Chain Statistics -->
+  __stats_html__
+
+  <script>
+    var opts = { edges: { smooth: false }, physics: { enabled: false }, nodes: { font: { size: 14, bold: true, color: '#ffffff' } } };
+
+    // Source graph
+    (function() {
+      var nodes_data = __h_nodes_json__;
+      var edges_data = __h_edges_json__;
+      if (nodes_data.length > 0) {
+        var net = new vis.Network(
+          document.getElementById('source-graph'),
+          { nodes: new vis.DataSet(nodes_data), edges: new vis.DataSet(edges_data) },
+          opts
+        );
+        net.fit({ padding: 30 });
+      }
+    })();
+
+    // Embedding graph
+    (function() {
+      var nodes_data = __emb_nodes_json__;
+      var edges_data = __emb_edges_json__;
+      if (nodes_data.length > 0) {
+        var net = new vis.Network(
+          document.getElementById('embedding-graph'),
+          { nodes: new vis.DataSet(nodes_data), edges: new vis.DataSet(edges_data) },
+          opts
+        );
+        net.fit({ padding: 30 });
+        document.getElementById('embedding-legend').style.display = '';
+      }
+    })();
+  </script>
+</body>
+</html>"""
+
+
+# ---------------------------------------------------------------------------
+# Route
+# ---------------------------------------------------------------------------
+
+
+@app.route("/")
+def index() -> Response:
+    args = request.args
+    action = args.get("action", "")
+
+    # --- Control panel state ---
+    source = args.get("source", "family")
+    family_val = args.get("family", "complete")
+    param1_val = args.get("param1", "5")
+    param2_val = args.get("param2", "0")
+    edges_val = args.get("edges", "")
+    rand_type_val = args.get("rand_type", "erdos_renyi")
+    rand_n_val = args.get("rand_n", "12")
+    rand_p2_val = args.get("rand_p2", "0.4")
+    rand_connected_val = args.get("rand_connected", "0")
+    topo_name = args.get("topology", "chimera")
+    topo_size_val = args.get("topo_size", "3")
+    tries_val = args.get("tries", "10")
+    seed_val = args.get("seed", "42")
+
+    family_checked = "checked" if source == "family" else ""
+    edges_checked = "checked" if source == "edges" else ""
+    random_checked = "checked" if source == "random" else ""
+    family_disabled = "" if source == "family" else "disabled"
+    edges_disabled = "" if source == "edges" else "disabled"
+    random_disabled = "" if source == "random" else "disabled"
+
+    # Family dropdown options.
+    family_options = ""
+    for key, (label, _needs_p2, _p1l, _p2l) in GRAPH_FAMILIES.items():
+        sel = " selected" if key == family_val else ""
+        family_options += f'<option value="{key}"{sel}>{label}</option>'
+
+    # Family data for JS dynamic param show/hide.
+    family_data = {}
+    for key, (label, needs_p2, p1_label, p2_label) in GRAPH_FAMILIES.items():
+        family_data[key] = {
+            "needs_param2": needs_p2,
+            "param1_label": p1_label,
+            "param2_label": p2_label,
+        }
+
+    # Param labels for current family.
+    current_family_info = GRAPH_FAMILIES.get(family_val)
+    param1_label = current_family_info[2] if current_family_info else "nodes"
+    param2_label = current_family_info[3] if current_family_info else "param2"
+
+    # Topology dropdown options.
+    topo_options = ""
+    for topo_key, topo_label in [("chimera", "Chimera"), ("pegasus", "Pegasus"), ("zephyr", "Zephyr")]:
+        sel = " selected" if topo_key == topo_name else ""
+        topo_options += f'<option value="{topo_key}"{sel}>{topo_label}</option>'
+
+    # Random type dropdown options.
+    rand_type_options = ""
+    for rtype, rlabel in [("erdos_renyi", "Erdos-Renyi G(n, p)"), ("barabasi_albert", "Barabasi-Albert B(n, m)")]:
+        sel = " selected" if rtype == rand_type_val else ""
+        rand_type_options += f'<option value="{rtype}"{sel}>{rlabel}</option>'
+
+    rand_connected_checked = "checked" if rand_connected_val == "1" else ""
+
+    # Random graph hint and param2 label/step.
+    if rand_type_val == "barabasi_albert":
+        rand_p2_label = "edges/node"
+        rand_p2_step = "1"
+        try:
+            rand_n_int = int(rand_n_val)
+            rand_max_hint = f"(1 - {rand_n_int - 1})" if rand_n_int > 1 else ""
+        except ValueError:
+            rand_max_hint = ""
+    else:
+        rand_p2_label = "edge prob"
+        rand_p2_step = "0.05"
+        rand_max_hint = "(0.0 - 1.0)"
+
+    # --- Parse graphs ---
+    h_graph, h_desc = parse_source_graph(args)
+    g_graph, g_desc, g_topo_name = parse_topology(args)
+
+    # Source graph metadata.
+    if h_graph is not None and len(h_graph) > 0:
+        h_meta = (
+            f"Nodes: {len(h_graph)} &nbsp; Edges: {h_graph.number_of_edges()}"
+        )
+    elif h_desc:
+        h_meta = h_desc
+    else:
+        h_meta = "Select a source graph above."
+
+    # Target graph metadata.
+    if g_graph is not None:
+        g_meta = f"Nodes: {len(g_graph)} &nbsp; Edges: {g_graph.number_of_edges()}"
+    else:
+        g_meta = g_desc
+
+    # --- Source graph vis-network data ---
+    h_nodes_json = "[]"
+    h_edges_json = "[]"
+    h_pos = None
+    if h_graph is not None and len(h_graph) > 0:
+        h_family = family_val if source == "family" else None
+        h_pos = topology_layout(h_graph, topology_name=None, graph_family=h_family, scale=250.0)
+        # Uniform color on load, per-node colors after embedding.
+        use_uniform = action != "embed"
+        h_nodes_json, h_edges_json = source_graph_vis_json(
+            h_graph, h_pos, uniform_color="#4363d8" if use_uniform else None,
+        )
+
+    # --- Embedding ---
+    emb_nodes_json = "[]"
+    emb_edges_json = "[]"
+    result_html = '<div class="meta">Click "Load Graph" to preview or "Run Embedding" to embed.</div>'
+    stats_html = ""
+
+    if action == "load":
+        result_html = '<div class="meta">Graphs loaded. Click "Run Embedding" to embed H into G.</div>'
+
+    elif action == "embed":
+        if h_graph is None:
+            result_html = f'<div class="error-banner">{h_desc or "No source graph selected."}</div>'
+        elif g_graph is None:
+            result_html = f'<div class="error-banner">{g_desc}</div>'
+        elif len(h_graph) == 0:
+            result_html = '<div class="error-banner">Source graph is empty.</div>'
+        elif len(h_graph) > len(g_graph):
+            result_html = (
+                f'<div class="error-banner">Source graph has more nodes ({len(h_graph)}) '
+                f'than target topology ({len(g_graph)}) -- embedding is impossible.</div>'
+            )
+        else:
+            tries = int(tries_val)
+            seed = int(seed_val)
+            embedding = embed(h_graph, g_graph, tries=tries, random_seed=seed)
+
+            if embedding is None:
+                result_html = (
+                    f'<div class="error-banner">Embedding failed -- no valid embedding '
+                    f'found after {tries} tries. Try increasing tries or using a larger '
+                    f'topology.</div>'
+                )
+            else:
+                # Compute vis-network data for embedding.
+                g_pos = topology_layout(g_graph, topology_name=g_topo_name, scale=800.0)
+                emb_nodes_json, emb_edges_json = embedding_vis_json(
+                    g_graph, g_pos, embedding,
+                )
+
+                # Chain stats.
+                sizes = chain_sizes(embedding)
+                stats = summarise(sizes)
+                total_size = int(stats["total"])
+                h_nodes_list = list(embedding.keys())
+
+                result_html = (
+                    f'<div class="success-banner">Embedding found: {total_size} total '
+                    f'chain nodes across {len(h_nodes_list)} chains.</div>'
+                )
+
+                # Build stats table.
+                stats_rows = ""
+                for idx, h_node in enumerate(h_nodes_list):
+                    chain = embedding[h_node]
+                    color = PALETTE[idx % len(PALETTE)]
+                    chain_str = ", ".join(str(node) for node in sorted(chain, key=str))
+                    stats_rows += (
+                        f'<tr>'
+                        f'<td><span class="color-dot" style="background:{color}"></span>{h_node}</td>'
+                        f'<td>{len(chain)}</td>'
+                        f'<td>{{{chain_str}}}</td>'
+                        f'</tr>'
+                    )
+
+                stats_html = f"""
+                <div class="panel">
+                  <h2>Chain Statistics</h2>
+                  <table class="stats-table">
+                    <tr><th>H node</th><th>Chain size</th><th>Chain nodes</th></tr>
+                    {stats_rows}
+                  </table>
+                  <div class="aggregate">
+                    Total: {int(stats['total'])} &nbsp;
+                    Min: {int(stats['min'])} &nbsp;
+                    Max: {int(stats['max'])} &nbsp;
+                    Mean: {stats['mean']:.2f} &nbsp;
+                    Stdev: {stats['stdev']:.2f}
+                  </div>
+                </div>"""
+
+    # --- Assemble page ---
+    page = HTML
+    replacements = {
+        "__family_checked__": family_checked,
+        "__edges_checked__": edges_checked,
+        "__random_checked__": random_checked,
+        "__family_disabled__": family_disabled,
+        "__edges_disabled__": edges_disabled,
+        "__random_disabled__": random_disabled,
+        "__family_options__": family_options,
+        "__param1_label__": param1_label,
+        "__param2_label__": param2_label,
+        "__param1_val__": param1_val,
+        "__param2_val__": param2_val,
+        "__edges_val__": edges_val,
+        "__rand_type_options__": rand_type_options,
+        "__rand_connected_checked__": rand_connected_checked,
+        "__rand_n_val__": rand_n_val,
+        "__rand_p2_val__": rand_p2_val,
+        "__rand_p2_label__": rand_p2_label,
+        "__rand_p2_step__": rand_p2_step,
+        "__rand_max_hint__": rand_max_hint,
+        "__topo_options__": topo_options,
+        "__topo_size_val__": topo_size_val,
+        "__tries_val__": tries_val,
+        "__seed_val__": seed_val,
+        "__family_data_json__": json.dumps(family_data),
+        "__h_desc__": h_desc if h_desc else "none",
+        "__h_meta__": h_meta,
+        "__g_desc__": g_desc if g_desc else "none",
+        "__g_meta__": g_meta,
+        "__h_nodes_json__": h_nodes_json,
+        "__h_edges_json__": h_edges_json,
+        "__emb_nodes_json__": emb_nodes_json,
+        "__emb_edges_json__": emb_edges_json,
+        "__result_html__": result_html,
+        "__stats_html__": stats_html,
+    }
+    for placeholder, value in replacements.items():
+        page = page.replace(placeholder, value)
+
+    return Response(page, mimetype="text/html")
+
+
+# ---------------------------------------------------------------------------
+# CLI entry point
+# ---------------------------------------------------------------------------
+
+
+@click.command()
+@click.option("--port", default=5001, show_default=True, help="Port to listen on.")
+@click.option("--debug", is_flag=True, help="Enable Flask debug mode.")
+def cli(port: int, debug: bool) -> None:
+    """Launch the interactive embedding visualizer."""
+    click.echo(f"Embedding visualizer running at http://localhost:{port}/")
+    click.echo(f"  Example: http://localhost:{port}/?source=family&family=complete&param1=5")
+    app.run(debug=debug, port=port, threaded=True)
+
+
+if __name__ == "__main__":
+    cli()
