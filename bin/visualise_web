@@ -598,17 +598,18 @@ def index() -> Response:
                 # Single embedding mode.
                 if our_emb is None:
                     result_html = (
-                        f'<div class="error-banner">Embedding failed -- no valid embedding '
-                        f'found after {tries} tries.</div>'
+                        f'<div class="error-banner">No valid embedding found after '
+                        f'{tries} attempts. Try increasing the number of attempts or '
+                        f'using a larger topology.</div>'
                     )
                 else:
                     emb_nodes, emb_edges = embedding_vis_json(g_graph, g_pos, our_emb)
                     our_stats = summarise(chain_sizes(our_emb))
 
                     result_html = (
-                        f'<div class="success-banner">Embedding found: '
-                        f'{int(our_stats["total"])} total chain nodes across '
-                        f'{len(our_emb)} chains.</div>'
+                        f'<div class="success-banner">Valid embedding found using '
+                        f'<b>{int(our_stats["total"])}</b> qubits across '
+                        f'<b>{len(our_emb)}</b> chains.</div>'
                     )
                     # Pre-compute vis-network JSON for each snapshot.
                     steps_data = _build_steps_json(
@@ -640,8 +641,8 @@ def index() -> Response:
 
                 if not our_ok and not mm_ok:
                     result_html = (
-                        '<div class="error-banner">Both topoalloc and minorminer '
-                        'failed to find an embedding.</div>'
+                        '<div class="error-banner">Neither topoalloc nor minorminer '
+                        'found a valid embedding for this configuration.</div>'
                     )
                 else:
                     our_stats = summarise(chain_sizes(our_emb)) if our_ok else {}
@@ -896,18 +897,20 @@ def _build_compare_result_banner(
             color = "#555"
         return (
             f'<div class="success-banner" style="border-color:{color};color:{color};">'
-            f'Both succeeded -- <b>{verdict}</b> '
-            f'(topoalloc: {our_total}, minorminer: {mm_total} total chain nodes)</div>'
+            f'Both algorithms found valid embeddings -- <b>{verdict}</b>. '
+            f'topoalloc used <b>{our_total}</b> qubits, '
+            f'minorminer used <b>{mm_total}</b> qubits.</div>'
         )
     if our_ok and not mm_ok:
         return (
-            '<div class="success-banner">topoalloc succeeded, '
-            'minorminer failed to find an embedding.</div>'
+            '<div class="success-banner">topoalloc found a valid embedding. '
+            'minorminer did not find a valid embedding.</div>'
         )
     # mm_ok and not our_ok
     return (
         '<div class="error-banner" style="border-color:#e65100;color:#e65100;">'
-        'topoalloc failed, minorminer succeeded.</div>'
+        'topoalloc did not find a valid embedding. '
+        'minorminer found a valid embedding.</div>'
     )
 
 
