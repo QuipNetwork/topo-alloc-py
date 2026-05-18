@@ -36,7 +36,7 @@ from utils import (
     summarise,
 )
 from utils.layout import topology_layout
-from visualize import PALETTE, embedding_vis_json, source_graph_vis_json
+from visualize import PALETTE, embedding_vis_json, source_graph_vis_json, step_embedding_vis_json
 
 app = Flask(__name__)
 
@@ -327,6 +327,100 @@ HTML = """<!DOCTYPE html>
       }
     }
 
+    // Step-through state.
+    var stepIndex = -1;  // -1 = final embedding
+    var stepSteps = [];
+    var stepFinalNodes = [];
+    var stepFinalEdges = [];
+    var stepContainerId = '';
+
+    function initStepThrough(containerId, finalNodes, finalEdges, steps) {
+      stepContainerId = containerId;
+      stepFinalNodes = finalNodes;
+      stepFinalEdges = finalEdges;
+      stepSteps = steps;
+      stepIndex = -1;
+
+      // Render final embedding initially.
+      renderGraph(containerId, finalNodes, finalEdges, true);
+
+      // Show step controls if there are snapshots.
+      var ctrl = document.getElementById('step-controls');
+      if (ctrl && steps.length > 0) {
+        ctrl.style.display = '';
+        updateStepDisplay();
+      }
+    }
+
+    function formatDelta(current, previous) {
+      var diff = current - previous;
+      if (diff === 0) return '';
+      var color = diff < 0 ? '#2e7d32' : '#c62828';
+      var sign = diff > 0 ? '+' : '';
+      return ' <span style="color:' + color + ';">(' + sign + diff + ')</span>';
+    }
+
+    function updateStepDisplay() {
+      var counter = document.getElementById('step-counter');
+      var meta = document.getElementById('step-meta');
+      if (stepIndex < 0) {
+        counter.textContent = 'Final result';
+        meta.innerHTML = '';
+      } else {
+        var step = stepSteps[stepIndex];
+        counter.textContent = (stepIndex + 1) + ' / ' + stepSteps.length;
+
+        var phase_badge;
+        if (step.phase === 'init') phase_badge = '<span style="color:#1565c0;font-weight:bold;">init</span>';
+        else if (step.phase === 'conflict') phase_badge = '<span style="color:#c62828;font-weight:bold;">conflict</span>';
+        else phase_badge = '<span style="color:#2e7d32;font-weight:bold;">optimize</span>';
+
+        var pass_label = step.iteration < 0 ? 'Initial state' : 'Pass ' + (step.iteration + 1);
+
+        // Compute deltas from previous pass.
+        var overlap_delta = '';
+        var size_delta = '';
+        if (stepIndex > 0) {
+          var prev = stepSteps[stepIndex - 1];
+          overlap_delta = formatDelta(step.max_overlap, prev.max_overlap);
+          size_delta = formatDelta(step.total_size, prev.total_size);
+        }
+
+        meta.innerHTML = 'Attempt ' + (step.attempt + 1)
+          + ' &nbsp; ' + pass_label
+          + ' &nbsp; ' + phase_badge + ' &nbsp; '
+          + 'overlap=<b>' + step.max_overlap + '</b>' + overlap_delta + ' &nbsp; '
+          + 'size=<b>' + step.total_size + '</b>' + size_delta;
+      }
+    }
+
+    function stepRender() {
+      var container = document.getElementById(stepContainerId);
+      container.innerHTML = '';
+      if (stepIndex < 0) {
+        renderGraph(stepContainerId, stepFinalNodes, stepFinalEdges, true);
+      } else {
+        var step = stepSteps[stepIndex];
+        renderGraph(stepContainerId, step.nodes, step.edges, true);
+      }
+      updateStepDisplay();
+    }
+
+    function stepPrev() {
+      if (stepSteps.length === 0) return;
+      if (stepIndex < 0) stepIndex = stepSteps.length - 1;
+      else if (stepIndex > 0) stepIndex--;
+      stepRender();
+    }
+
+    function stepNext() {
+      if (stepSteps.length === 0) return;
+      if (stepIndex < 0) return;  // already at final
+      stepIndex++;
+      if (stepIndex >= stepSteps.length) stepIndex = -1;  // back to final
+      stepRender();
+    }
+
     // Source graph
     renderGraph('source-graph', __h_nodes_json__, __h_edges_json__, false);
 
@@ -460,8 +554,16 @@ def index() -> Response:
             seed = int(seed_val)
             g_pos = topology_layout(g_graph, topology_name=g_topo_name, scale=800.0)
 
-            # Run topoalloc.
-            our_emb = embed(h_graph, g_graph, tries=tries, random_seed=seed)
+            # Run topoalloc. Capture snapshots only in embed mode.
+            pass_snapshots: list[dict] = []
+            on_pass_cb = (
+                (lambda snap: pass_snapshots.append(snap))
+                if action == "embed" else None
+            )
+            our_emb = embed(
+                h_graph, g_graph, tries=tries, random_seed=seed,
+                on_pass=on_pass_cb,
+            )
 
             if action == "embed":
                 # Single embedding mode.
@@ -479,9 +581,17 @@ def index() -> Response:
                         f'{int(our_stats["total"])} total chain nodes across '
                         f'{len(our_emb)} chains.</div>'
                     )
+                    # Pre-compute vis-network JSON for each snapshot.
+                    steps_data = _build_steps_json(
+                        pass_snapshots, g_graph, g_pos,
+                    )
+
                     embedding_panels_html = _single_embedding_panel(g_desc, g_meta)
                     embedding_scripts = (
-                        f"renderGraph('embedding-graph', {emb_nodes}, {emb_edges}, true);"
+                        f"var stepsData = {steps_data};\n"
+                        f"var finalNodes = {emb_nodes};\n"
+                        f"var finalEdges = {emb_edges};\n"
+                        f"initStepThrough('embedding-graph', finalNodes, finalEdges, stepsData);"
                     )
                     stats_html = _build_single_stats_html(our_emb, our_stats)
                     our_emb_for_click_info = our_emb
@@ -586,6 +696,31 @@ def index() -> Response:
     return Response(page, mimetype="text/html")
 
 
+def _build_steps_json(
+    snapshots: list[dict],
+    g_graph: nx.Graph,
+    g_pos: dict,
+) -> str:
+    """Pre-compute vis-network JSON for each pass snapshot."""
+    steps = []
+    for snap in snapshots:
+        nodes_json, edges_json = step_embedding_vis_json(
+            g_graph, g_pos, snap["phi"],
+        )
+        steps.append({
+            "attempt": snap["attempt"],
+            "iteration": snap["iteration"],
+            "phase": snap["phase"],
+            "max_overlap": snap["max_overlap"],
+            "total_size": snap["total_size"],
+            "valid": snap["valid"],
+            "improved": snap["improved"],
+            "nodes": json.loads(nodes_json),
+            "edges": json.loads(edges_json),
+        })
+    return json.dumps(steps)
+
+
 # ---------------------------------------------------------------------------
 # HTML builder helpers
 # ---------------------------------------------------------------------------
@@ -620,6 +755,12 @@ def _single_embedding_panel(g_desc: str, g_meta: str) -> str:
         f'<div id="embedding-graph" class="graph-box"></div>'
         f'<div id="embedding-graph-legend" style="display:none;margin-top:8px;font-size:11px;color:#555;"></div>'
         f'<div id="embedding-graph-info" class="node-info">Click a node to see details.</div>'
+        f'<div id="step-controls" style="display:none;margin-top:8px;font-size:12px;text-align:center;">'
+        f'<button onclick="stepPrev()" style="padding:4px 16px;cursor:pointer;">&#9664; Prev</button>'
+        f' <span id="step-counter" style="margin:0 12px;font-weight:bold;"></span> '
+        f'<button onclick="stepNext()" style="padding:4px 16px;cursor:pointer;">Next &#9654;</button>'
+        f'<div id="step-meta" style="margin-top:6px;color:#555;font-size:11px;"></div>'
+        f'</div>'
         f'</div>'
     )
 

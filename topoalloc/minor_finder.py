@@ -12,6 +12,7 @@ import heapq
 import logging
 import random
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 import networkx as nx
@@ -29,6 +30,7 @@ def embed(
     random_seed: int | None = None,
     max_no_improvement: int = 10,
     chainlength_patience: int = 10,
+    on_pass: Callable[[dict[str, Any]], None] | None = None,
 ) -> Embedding | None:
     """Find a minor embedding of H into G using the CMR 2014 heuristic.
 
@@ -100,6 +102,8 @@ def embed(
             rng,
             max_no_improvement=max_no_improvement,
             chainlength_patience=chainlength_patience,
+            on_pass=on_pass,
+            attempt=attempt,
         )
         if result is not None:
             _prune_embedding(result, H, G)
@@ -221,6 +225,8 @@ def _refine(
     max_iter: int = 200,
     max_no_improvement: int = 10,
     chainlength_patience: int = 10,
+    on_pass: Callable[[dict[str, Any]], None] | None = None,
+    attempt: int = 0,
 ) -> Embedding | None:
     """Gauss-Seidel refinement loop.
 
@@ -243,6 +249,20 @@ def _refine(
     no_improve_conflict: int = 0
     no_improve_opt: int = 0
     valid = False
+
+    # Capture the initial random assignment before any passes.
+    if on_pass is not None:
+        max_overlap_init = max(overlap.values(), default=0)
+        on_pass({
+            "attempt": attempt,
+            "iteration": -1,
+            "phase": "init",
+            "max_overlap": max_overlap_init,
+            "total_size": best_total_size,
+            "valid": max_overlap_init <= 1,
+            "improved": False,
+            "phi": {u: set(c) for u, c in phi.items()},
+        })
 
     for iteration in range(max_iter):
         # Conflict phase: PFS ordering -- nodes with more placed H-neighbours
@@ -290,24 +310,41 @@ def _refine(
         if max_overlap <= 1:
             valid = True
 
+        improved = False
         if valid:
             # Optimisation phase: count consecutive non-improving passes.
             if total_size < best_total_size:
                 best_total_size = total_size
                 no_improve_opt = 0
+                improved = True
             else:
                 no_improve_opt += 1
-                if no_improve_opt >= chainlength_patience:
-                    return phi
         else:
             # Conflict phase: count consecutive non-improving passes.
             if max_overlap < best_max_overlap:
                 best_max_overlap = max_overlap
                 no_improve_conflict = 0
+                improved = True
             else:
                 no_improve_conflict += 1
-                if no_improve_conflict >= max_no_improvement:
-                    return None
+
+        if on_pass is not None:
+            on_pass({
+                "attempt": attempt,
+                "iteration": iteration,
+                "phase": "optimize" if valid else "conflict",
+                "max_overlap": max_overlap,
+                "total_size": total_size,
+                "valid": valid,
+                "improved": improved,
+                "phi": {u: set(c) for u, c in phi.items()},
+            })
+
+        # Check termination after callback so the final state is captured.
+        if valid and no_improve_opt >= chainlength_patience:
+            return phi
+        if not valid and no_improve_conflict >= max_no_improvement:
+            return None
 
     return phi if valid else None
 

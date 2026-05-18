@@ -218,6 +218,122 @@ def embedding_vis_json(
     return json.dumps(nodes), json.dumps(edges)
 
 
+def step_embedding_vis_json(
+    graph: Any,
+    positions: dict[Any, tuple[float, float]],
+    embedding: dict[Any, set[Any]],
+    palette: list[str] | None = None,
+) -> tuple[str, str]:
+    """Build vis-network JSON for a step-through snapshot.
+
+    Like ``embedding_vis_json`` but handles overlapping chains -- a G node
+    can appear in multiple chains during the conflict phase. Nodes in
+    multiple chains get a red border to indicate overlap.
+    """
+    colors = palette or PALETTE
+    h_nodes = list(embedding.keys())
+
+    # Map G node -> list of H nodes (can be multiple during conflict).
+    g_to_h_list: dict[Any, list[Any]] = {}
+    g_to_color: dict[Any, str] = {}
+    for idx, h_node in enumerate(h_nodes):
+        node_color = colors[idx % len(colors)]
+        for g_node in embedding[h_node]:
+            if g_node not in g_to_h_list:
+                g_to_h_list[g_node] = []
+                g_to_color[g_node] = node_color
+            g_to_h_list[g_node].append(h_node)
+
+    used_nodes = set(g_to_h_list)
+
+    # Build nodes.
+    nodes = []
+    for g_node in sorted(graph.nodes(), key=str):
+        if g_node not in positions:
+            continue
+        pos_x, pos_y = positions[g_node]
+        if g_node in used_nodes:
+            h_list = g_to_h_list[g_node]
+            overlapping = len(h_list) > 1
+            node_color = (
+                {"background": g_to_color[g_node], "border": "#c62828"}
+                if overlapping else g_to_color[g_node]
+            )
+            info = f"<b>Qubit {g_node}</b>"
+            if overlapping:
+                info += f" &nbsp; <b style='color:#c62828'>OVERLAP ({len(h_list)} chains)</b>"
+                info += f" &nbsp; H nodes: {h_list}"
+            else:
+                info += f" &nbsp; H node: <b>{h_list[0]}</b>"
+            nodes.append({
+                "id": _node_id(g_node),
+                "label": str(g_node),
+                "info": info,
+                "x": pos_x,
+                "y": pos_y,
+                "color": node_color,
+                "shape": "box",
+                "size": 12,
+                "borderWidth": 3 if overlapping else 1,
+                "font": {"color": "#ffffff", "size": 12},
+                "physics": False,
+            })
+        else:
+            nodes.append({
+                "id": _node_id(g_node),
+                "label": str(g_node),
+                "info": f"<b>Qubit {g_node}</b> &nbsp; Unused",
+                "x": pos_x,
+                "y": pos_y,
+                "color": "#e0e0e0",
+                "shape": "dot",
+                "size": 6,
+                "font": {"color": "#bdbdbd", "size": 8},
+                "physics": False,
+            })
+
+    # Build edges.
+    edges = []
+    edge_id = 0
+    for edge_source, edge_target in graph.edges():
+        source_used = edge_source in used_nodes
+        target_used = edge_target in used_nodes
+
+        if source_used and target_used:
+            # Check if any common H node (same chain).
+            source_h = set(g_to_h_list[edge_source])
+            target_h = set(g_to_h_list[edge_target])
+            common = source_h & target_h
+            if common:
+                edges.append({
+                    "id": edge_id,
+                    "from": _node_id(edge_source),
+                    "to": _node_id(edge_target),
+                    "color": g_to_color[edge_source],
+                    "width": 3,
+                })
+            else:
+                edges.append({
+                    "id": edge_id,
+                    "from": _node_id(edge_source),
+                    "to": _node_id(edge_target),
+                    "color": "#666666",
+                    "dashes": True,
+                    "width": 2,
+                })
+        else:
+            edges.append({
+                "id": edge_id,
+                "from": _node_id(edge_source),
+                "to": _node_id(edge_target),
+                "color": "#eeeeee",
+                "width": 0.5,
+            })
+        edge_id += 1
+
+    return json.dumps(nodes), json.dumps(edges)
+
+
 def _node_id(node: Any) -> str | int:
     """Convert a node to a vis-network compatible ID.
 
