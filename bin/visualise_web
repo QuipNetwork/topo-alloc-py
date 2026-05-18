@@ -333,6 +333,7 @@ HTML = """<!DOCTYPE html>
     var stepFinalNodes = [];
     var stepFinalEdges = [];
     var stepContainerId = '';
+    var winningAttempt = 0;
 
     function initStepThrough(containerId, finalNodes, finalEdges, steps) {
       stepContainerId = containerId;
@@ -348,6 +349,20 @@ HTML = """<!DOCTYPE html>
       var ctrl = document.getElementById('step-controls');
       if (ctrl && steps.length > 0) {
         ctrl.style.display = '';
+        // Populate attempt jump dropdown.
+        var jumpSelect = document.getElementById('step-jump');
+        if (jumpSelect) {
+          jumpSelect.innerHTML = '<option value="-1">Final result</option>';
+          var seen = {};
+          for (var si = 0; si < steps.length; si++) {
+            var a = steps[si].attempt;
+            if (!(a in seen)) {
+              seen[a] = si;
+              var star = (a === winningAttempt) ? ' \u2605' : '';
+              jumpSelect.innerHTML += '<option value="' + si + '">Attempt ' + (a + 1) + star + '</option>';
+            }
+          }
+        }
         updateStepDisplay();
       }
     }
@@ -365,7 +380,7 @@ HTML = """<!DOCTYPE html>
       var meta = document.getElementById('step-meta');
       if (stepIndex < 0) {
         counter.textContent = 'Final result';
-        meta.innerHTML = '';
+        meta.innerHTML = stepSteps.length > 0 ? 'From attempt ' + (winningAttempt + 1) : '';
       } else {
         var step = stepSteps[stepIndex];
         counter.textContent = (stepIndex + 1) + ' / ' + stepSteps.length;
@@ -373,9 +388,13 @@ HTML = """<!DOCTYPE html>
         var phase_badge;
         if (step.phase === 'init') phase_badge = '<span style="color:#1565c0;font-weight:bold;">init</span>';
         else if (step.phase === 'conflict') phase_badge = '<span style="color:#c62828;font-weight:bold;">conflict</span>';
+        else if (step.phase === 'pruned') phase_badge = '<span style="color:#6a1b9a;font-weight:bold;">pruned</span>';
         else phase_badge = '<span style="color:#2e7d32;font-weight:bold;">optimize</span>';
 
-        var pass_label = step.iteration < 0 ? 'Initial state' : 'Pass ' + (step.iteration + 1);
+        var pass_label;
+        if (step.iteration === -1) pass_label = 'Initial state';
+        else if (step.iteration === -2) pass_label = 'After pruning';
+        else pass_label = 'Pass ' + (step.iteration + 1);
 
         // Compute deltas from previous pass (only within the same attempt).
         var overlap_delta = '';
@@ -388,7 +407,10 @@ HTML = """<!DOCTYPE html>
           }
         }
 
-        meta.innerHTML = 'Attempt ' + (step.attempt + 1)
+        var winner_badge = (step.attempt === winningAttempt)
+          ? ' <span style="color:#2e7d32;font-weight:bold;">&#9733; best</span>' : '';
+
+        meta.innerHTML = 'Attempt ' + (step.attempt + 1) + winner_badge
           + ' &nbsp; ' + pass_label
           + ' &nbsp; ' + phase_badge + ' &nbsp; '
           + 'overlap=<b>' + step.max_overlap + '</b>' + overlap_delta + ' &nbsp; '
@@ -420,6 +442,11 @@ HTML = """<!DOCTYPE html>
       if (stepIndex < 0) return;  // already at final
       stepIndex++;
       if (stepIndex >= stepSteps.length) stepIndex = -1;  // back to final
+      stepRender();
+    }
+
+    function stepJump(val) {
+      stepIndex = parseInt(val);
       stepRender();
     }
 
@@ -587,12 +614,14 @@ def index() -> Response:
                     steps_data = _build_steps_json(
                         pass_snapshots, g_graph, g_pos,
                     )
+                    winning_attempt = _find_winning_attempt(pass_snapshots)
 
                     embedding_panels_html = _single_embedding_panel(g_desc, g_meta)
                     embedding_scripts = (
                         f"var stepsData = {steps_data};\n"
                         f"var finalNodes = {emb_nodes};\n"
                         f"var finalEdges = {emb_edges};\n"
+                        f"var winningAttempt = {winning_attempt};\n"
                         f"initStepThrough('embedding-graph', finalNodes, finalEdges, stepsData);"
                     )
                     stats_html = _build_single_stats_html(our_emb, our_stats)
@@ -698,6 +727,21 @@ def index() -> Response:
     return Response(page, mimetype="text/html")
 
 
+def _find_winning_attempt(snapshots: list[dict]) -> int:
+    """Find which attempt produced the final embedding.
+
+    Uses the pruned snapshots (iteration=-2) which reflect the actual
+    post-pruning chain sizes that embed() compares across attempts.
+    """
+    best_attempt = 0
+    best_size = float("inf")
+    for snap in snapshots:
+        if snap["phase"] == "pruned" and snap["total_size"] < best_size:
+            best_size = snap["total_size"]
+            best_attempt = snap["attempt"]
+    return best_attempt
+
+
 def _build_steps_json(
     snapshots: list[dict],
     g_graph: nx.Graph,
@@ -759,6 +803,7 @@ def _single_embedding_panel(g_desc: str, g_meta: str) -> str:
         f'<button onclick="stepPrev()" style="padding:4px 16px;cursor:pointer;">&#9664; Prev</button>'
         f' <span id="step-counter" style="margin:0 12px;font-weight:bold;"></span> '
         f'<button onclick="stepNext()" style="padding:4px 16px;cursor:pointer;">Next &#9654;</button>'
+        f' <select id="step-jump" onchange="stepJump(this.value)" style="margin-left:12px;padding:3px 6px;font-family:inherit;font-size:11px;"></select>'
         f'<div id="step-meta" style="margin-top:6px;color:#555;font-size:11px;"></div>'
         f'</div>'
         f'</div>'

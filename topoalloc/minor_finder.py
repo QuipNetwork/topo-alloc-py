@@ -116,6 +116,17 @@ def embed(
             logger.debug(
                 "attempt %d/%d succeeded: size=%d (best=%d)", attempt + 1, tries, size, best_size
             )
+            if on_pass is not None:
+                on_pass({
+                    "attempt": attempt,
+                    "iteration": -2,
+                    "phase": "pruned",
+                    "max_overlap": 1,
+                    "total_size": size,
+                    "valid": True,
+                    "improved": False,
+                    "phi": {u: set(c) for u, c in result.items()},
+                })
             if size < best_size:
                 best_size = size
                 best = {u: set(c) for u, c in result.items()}
